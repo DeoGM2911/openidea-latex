@@ -1,5 +1,6 @@
 //! LaTeX Live Preview: compiles with the installed `latexmk` and shows the PDF beside the source.
 
+pub mod latexmk;
 pub mod target;
 
 use openidea_plugin::host::{self, Command};
@@ -94,7 +95,7 @@ mod tests {
         mock.add_file("/p/ch/one.tex", "text");
         mock.add_file("/p/main.tex", ""); // listed; its bytes are below
         mock.add_file_bytes("/p/main.tex", b"% caf\xe9\n\\documentclass{book}\n\\include{ch/one}\n");
-        let project = mock.project();
+        let project = mock.invocation().project().unwrap();
         let files = ProjectFiles::new(&project).unwrap();
         assert_eq!(target::resolve("/p/ch/one.tex", None, "/p", &files), "/p/main.tex");
     }
