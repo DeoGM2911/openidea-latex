@@ -1,12 +1,33 @@
 <!doctype html>
+<html lang="en">
 <meta charset="utf-8">
-<title>PDF Preview</title>
+<title>PDF</title>
 <link rel="stylesheet" href="pdfjs/pdf_viewer.css">
-<style>
-  html, body { height: 100%; margin: 0; color: var(--openidea-fg); font: var(--openidea-font-size) var(--openidea-font-ui); }
-  #status { height: 28px; line-height: 28px; padding: 0 12px; }
-  #pages { position: absolute; inset: 28px 0 0; overflow: auto; }
-</style>
-<div id="status" role="status">Loading…</div>
-<div id="pages"><div class="pdfViewer"></div></div>
+<link rel="stylesheet" href="page.css">
+<header>
+  <span id="name"></span>
+  <button data-control="back" title="Previous page" aria-label="Previous page">‹</button>
+  <span data-control="place"></span>
+  <button data-control="forward" title="Next page" aria-label="Next page">›</button>
+  <button data-control="out" title="Zoom out" aria-label="Zoom out">−</button>
+  <span data-control="scale"></span>
+  <button data-control="in" title="Zoom in" aria-label="Zoom in">+</button>
+  <button data-control="fit" title="Fit to width">Fit</button>
+  <span id="status" role="status"></span>
+  <button id="compile">Compile</button>
+</header>
+<div id="empty" class="note" hidden>
+  <p id="empty-text"></p>
+  <button id="first-compile" class="primary">Compile</button>
+</div>
+<div id="notice" class="note" role="alert" hidden>
+  <p id="notice-text"></p>
+  <button id="tab" class="primary" hidden>Open in Tab</button>
+</div>
+<div id="pages"></div>
+<section id="errors" aria-label="LaTeX errors" hidden>
+  <pre id="message" hidden></pre>
+  <ul id="problems"></ul>
+</section>
 <script type="module" src="preview.js"></script>
+</html>

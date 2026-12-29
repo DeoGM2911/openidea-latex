@@ -24,7 +24,7 @@ for (const [from, to] of [
 
 // Not minified: the plugin registry asks for readable code.
 await build({
-  entryPoints: [here("preview.js")],
+  entryPoints: [here("preview.js"), here("tab.js")],
   outdir: here("../web"),
   bundle: true,
   format: "esm",

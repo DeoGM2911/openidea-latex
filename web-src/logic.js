@@ -1,0 +1,38 @@
+/** Puts a PDF back together from the parts the plugin sends. */
+export class Parts {
+  #pdf = null;
+  #chunks = [];
+
+  /** Starts over: only parts of `pdf` count from now on. */
+  expect(pdf) {
+    this.#pdf = pdf;
+    this.#chunks = [];
+  }
+
+  /** The whole file once its last part is in, else null. */
+  add({ pdf, index, count, data }) {
+    if (pdf !== this.#pdf) return null;
+    // A first part always starts a file, so a newer copy replaces a half-received one.
+    if (index === 0) this.#chunks = [];
+    if (index !== this.#chunks.length) return null;
+    this.#chunks.push(Uint8Array.from(atob(data), (c) => c.charCodeAt(0)));
+    if (this.#chunks.length < count) return null;
+    const bytes = new Uint8Array(this.#chunks.reduce((sum, chunk) => sum + chunk.length, 0));
+    let at = 0;
+    for (const chunk of this.#chunks) {
+      bytes.set(chunk, at);
+      at += chunk.length;
+    }
+    this.#chunks = [];
+    return bytes;
+  }
+}
+
+/** Where to open a document of `pageCount` pages that was last seen at `view`. */
+export function restore(view, pageCount) {
+  const first = { page: 1, top: 0, zoom: "page-width" };
+  if (!Number.isInteger(view?.page) || view.page < 1) return first;
+  const zoom = Number.isFinite(view.zoom) && view.zoom > 0 ? view.zoom : first.zoom;
+  if (view.page > pageCount) return { page: pageCount, top: 0, zoom };
+  return { page: view.page, top: Math.min(Math.max(Number(view.top) || 0, 0), 1), zoom };
+}

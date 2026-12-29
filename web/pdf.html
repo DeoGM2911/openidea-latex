@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>PDF</title>
+<link rel="stylesheet" href="pdfjs/pdf_viewer.css">
+<link rel="stylesheet" href="page.css">
+<header>
+  <button data-control="back" title="Previous page" aria-label="Previous page">‹</button>
+  <span data-control="place"></span>
+  <button data-control="forward" title="Next page" aria-label="Next page">›</button>
+  <button data-control="out" title="Zoom out" aria-label="Zoom out">−</button>
+  <span data-control="scale"></span>
+  <button data-control="in" title="Zoom in" aria-label="Zoom in">+</button>
+  <button data-control="fit" title="Fit to width">Fit</button>
+</header>
+<div id="notice" class="note" role="alert" hidden><p id="notice-text"></p></div>
+<div id="pages"></div>
+<script type="module" src="tab.js"></script>
+</html>

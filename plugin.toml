@@ -21,7 +21,64 @@ priority = "default"
 layout = "split"
 web = "web/preview.html"
 
+[[contributes.customEditors]]
+id = "pdf"
+title = "PDF"
+patterns = ["*.pdf"]
+priority = "default"
+layout = "tab"
+binary = true
+web = "web/pdf.html"
+
 [[contributes.commands]]
-id = "trial"
-title = "LaTeX: Trial Compile"
+id = "compile"
+title = "LaTeX: Compile"
 category = "LaTeX"
+when = "editorLangId == latex"
+icon = "run"
+
+[[contributes.commands]]
+id = "stop"
+title = "LaTeX: Stop Compiling"
+category = "LaTeX"
+when = "editorLangId == latex"
+
+[[contributes.commands]]
+id = "set-main"
+title = "LaTeX: Set as Main File"
+category = "LaTeX"
+when = "editorLangId == latex"
+
+[[contributes.commands]]
+id = "clear-main"
+title = "LaTeX: Clear Main File"
+category = "LaTeX"
+when = "editorLangId == latex"
+
+[[contributes.commands]]
+id = "clean"
+title = "LaTeX: Clean Helper Files"
+category = "LaTeX"
+when = "editorLangId == latex"
+
+[[contributes.menus]]
+menu = "customEditor.toolbar"
+view = "preview"
+command = "compile"
+
+[[contributes.menus]]
+menu = "editor.context"
+command = "set-main"
+when = "editorLangId == latex"
+
+[[contributes.menus]]
+menu = "editor.context"
+command = "clear-main"
+when = "editorLangId == latex"
+
+[[contributes.keymaps]]
+command = "compile"
+key = "Ctrl+Alt+X"
+
+[contributes.settings]
+schema = "settings.schema.json"

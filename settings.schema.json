@@ -1,0 +1,19 @@
+{
+  "properties": {
+    "compileOnSave": {
+      "type": "boolean",
+      "title": "Compile when a file is saved",
+      "default": true
+    },
+    "engine": {
+      "type": "string",
+      "title": "LaTeX engine",
+      "enum": [
+        "pdflatex",
+        "xelatex",
+        "lualatex"
+      ],
+      "default": "pdflatex"
+    }
+  }
+}
