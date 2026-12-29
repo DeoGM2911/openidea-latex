@@ -79,6 +79,9 @@ openidea-plugin build                           # dist/plugin.wasm, checked like
 openidea-plugin link                            # load this folder in OpenIDEA, then Settings › Plugins › Reload
 ```
 
+Don't compile documents inside a linked folder, including `samples/`: OpenIDEA reloads a linked plugin whenever a file in
+its folder changes, which stops the running compile. Copy the samples elsewhere first. Installed copies aren't affected.
+
 ## Credits
 
 Inspired by [TeXiFy-IDEA](https://github.com/Hannah-Sten/TeXiFy-IDEA) for IntelliJ. This plugin is not affiliated with
