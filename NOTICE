@@ -1,0 +1,8 @@
+LaTeX Live Preview
+Copyright (c) 2026 DeoGM2911
+
+This plugin contains PDF.js (https://github.com/mozilla/pdf.js),
+Copyright Mozilla Foundation, licensed under the Apache License 2.0.
+Its licence is in web/pdfjs/LICENSE. The files in web/pdfjs/ are copied
+unchanged from the npm package pdfjs-dist 6.5.438; the fonts, colour
+profiles and WebAssembly decoders there carry their own licences beside them.

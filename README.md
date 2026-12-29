@@ -1,0 +1,66 @@
+# LaTeX Live Preview
+
+An [OpenIDEA](https://github.com/l0ng-ai/openidea) plugin that compiles LaTeX and shows the PDF beside the source.
+
+- **Compile** with the button above the editor or `Ctrl+Alt+X`: `abc.tex` gives `abc.pdf` in the same folder.
+- **Live preview:** the PDF is compiled again and refreshed on every save, keeping your page and zoom. With
+  OpenIDEA's autosave on, that is shortly after you stop typing.
+- **Errors** are listed under the preview and marked in the editor. Click one to go to its line.
+- **PDF files** open in a tab.
+
+Completion and navigation come from TexLab, which OpenIDEA already supports.
+
+## Requirements
+
+OpenIDEA 0.1.63 or later, and TeX Live or MiKTeX with `latexmk` on your `PATH`.
+
+## Documents in several files
+
+A file is compiled on its own unless it belongs to a main document. The first of these applies:
+
+1. The file starts with `% !TeX root = ../main.tex`.
+2. You chose a file with **LaTeX: Set as Main File** (editor right-click menu). **LaTeX: Clear Main File** undoes it.
+3. The file has no `\documentclass`, and exactly one document in its folder or a parent folder includes it.
+
+## Settings
+
+Settings › Plugins › LaTeX Live Preview: whether saving compiles, and the engine (pdfLaTeX, XeLaTeX or LuaLaTeX).
+
+## Permissions
+
+| Permission | Why |
+| --- | --- |
+| `process:latexmk` | Runs `latexmk` to compile your document. High risk: it runs a program on your machine. |
+| `project.read` | Reads your `.tex` files to find the main document, and the log and PDF to show them. |
+| `events` | Hears that a file was saved, to compile it again. |
+| `storage` | Remembers the main file you chose and which files have errors marked. |
+
+The plugin uses no network. It never turns on TeX's shell escape. A `.latexmkrc` in your project can run code, as with
+`latexmk` itself; OpenIDEA only runs programs in projects you trust.
+
+## Limits
+
+- It compiles saved files, not unsaved typing.
+- The side preview shows PDFs up to 16 MB; larger ones open in a tab (up to 64 MB).
+- Helper files (`.aux`, `.log`, …) stay beside the source. **LaTeX: Clean Helper Files** removes them.
+- After an update replaces `latexmk`, OpenIDEA asks you to approve it again.
+- A `.latexmkrc` that moves the output to another folder is not supported yet.
+- On Windows, `latexmk` can't open a file whose name or folder has letters outside the system's code page, such as "ậ".
+  The project folder itself may have any name.
+- Remote projects are not supported.
+
+## Build
+
+```sh
+(cd web-src && npm ci && npm run build && npm test)
+cargo test                                      # add `--test real_latexmk -- --ignored` to run your own latexmk
+openidea-plugin build                           # dist/plugin.wasm, checked like an install
+openidea-plugin link                            # load this folder in OpenIDEA, then Settings › Plugins › Reload
+```
+
+## Credits
+
+Inspired by [TeXiFy-IDEA](https://github.com/Hannah-Sten/TeXiFy-IDEA) for IntelliJ. This plugin is not affiliated with
+it and contains none of its code. PDFs are drawn by [PDF.js](https://github.com/mozilla/pdf.js) (see `NOTICE`).
+
+MIT licence.

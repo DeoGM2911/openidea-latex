@@ -67,6 +67,17 @@ pub fn parse_log(log: &[u8], dir: &str) -> Vec<Problem> {
     found
 }
 
+/// What to tell the user when latexmk failed without an error in the log.
+pub fn explain_output(output: &str) -> String {
+    // Windows hands latexmk its arguments in the system's code page, with `?` for letters that lacks.
+    if output.contains("Wildcards in file names didn't match") {
+        return "latexmk can't open this file because Windows can't pass some letters in its name or folder to it. \
+                Rename it with plain letters, or open the folder that holds it as the project."
+            .to_owned();
+    }
+    format!("latexmk failed.\n{}", output.trim())
+}
+
 /// Splits `file.tex:12: message`.
 fn place(line: &str) -> Option<(&str, u32, &str)> {
     line.match_indices(": ").find_map(|(end, _)| {
@@ -170,6 +181,13 @@ mod tests {
     #[test]
     fn the_same_error_is_listed_once() {
         assert_eq!(parse_log(b"./a.tex:1: Oops.\n./a.tex:1: Oops.\n", "C:/p").len(), 1);
+    }
+
+    #[test]
+    fn a_name_windows_cannot_pass_on_is_explained() {
+        let told = explain_output("Latexmk: Wildcards in file names didn't match any files\nUse\n   latexmk -help\n");
+        assert!(told.contains("Rename") && !told.contains("Wildcards"), "{told}");
+        assert_eq!(explain_output(" Oops\n"), "latexmk failed.\nOops");
     }
 
     #[test]

@@ -15,7 +15,7 @@ use openidea_plugin::{
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
-use target::{folder, normalize, pdf_path, same, with_extension};
+use target::{folder, normalize, pdf_path, relative, same, with_extension};
 
 const VIEW: &str = "preview";
 const PROGRAM: &str = "latexmk";
@@ -112,7 +112,11 @@ impl Plugin for Main {
                 }
                 ready(&document.project, true)?;
                 let _task = host::begin_task("Cleaning LaTeX helper files", false);
-                let run = document.project.run_process(PROGRAM, &latexmk::clean_args(&document.target), None)?;
+                let run = document.project.run_process(
+                    PROGRAM,
+                    &latexmk::clean_args(&relative(&normalize(&document.root), &document.target)),
+                    None,
+                )?;
                 if run.status != Some(0) {
                     return Err(format!("latexmk could not clean up: {}", run.stderr.trim()).into());
                 }
@@ -227,8 +231,10 @@ impl Main {
         let rc = [".latexmkrc", "latexmkrc"]
             .iter()
             .map(|name| format!("{dir}/{name}"))
-            .find(|rc| !same(dir, &root) && project.exists(rc).unwrap_or(false));
-        let args = latexmk::compile_args(engine(), target, rc.as_deref());
+            .find(|rc| !same(dir, &root) && project.exists(rc).unwrap_or(false))
+            .map(|rc| relative(&root, &rc));
+        // latexmk starts in the project folder. Leaving that out of the path lets its name have any letters.
+        let args = latexmk::compile_args(engine(), &relative(&root, target), rc.as_deref());
         let child = host::start(&Command::new(PROGRAM).args(args).env(latexmk::ENV.0, latexmk::ENV.1), Some(project))?;
         host::schedule(POLL, POLL_MS)?;
         self.started += 1;
@@ -273,7 +279,7 @@ impl Main {
             let log = project.read_bytes(&with_extension(target, "log")).unwrap_or_default();
             latexmk::parse_log(&log, folder(target))
         };
-        let message = (!ok && problems.is_empty()).then(|| format!("latexmk failed.\n{}", output.trim()));
+        let message = (!ok && problems.is_empty()).then(|| latexmk::explain_output(output));
         publish(&project, target, &problems);
         self.outcomes.insert(target.to_owned(), Outcome { failed: !ok, problems, message });
         if again && self.jobs.request(target, None) == Ask::Start {

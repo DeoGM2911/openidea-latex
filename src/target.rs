@@ -87,6 +87,19 @@ pub fn join(dir: &str, path: &str) -> String {
     }
 }
 
+/// `path` as seen from `root`, or as it is when it lies elsewhere.
+pub fn relative(root: &str, path: &str) -> String {
+    match path.get(..root.len()).zip(path.get(root.len()..)) {
+        Some((start, rest)) if same(start, root) && rest.starts_with('/') => {
+            // latexmk refuses `./` in a folder whose name the Windows code page lacks, so it is
+            // only there to keep a name from looking like an option.
+            let rest = &rest[1..];
+            if rest.starts_with('-') { format!("./{rest}") } else { rest.to_owned() }
+        }
+        _ => path.to_owned(),
+    }
+}
+
 /// Whether two normalized paths name the same file. Case is ignored: Windows and macOS do too.
 pub fn same(a: &str, b: &str) -> bool {
     lower(a) == lower(b)
@@ -329,6 +342,14 @@ mod tests {
             None,
             "C:/p/main.tex",
         );
+    }
+
+    #[test]
+    fn relative_paths_leave_out_the_project_folder() {
+        assert_eq!(relative("C:/Luận văn", "C:/Luận văn/ch/a b.tex"), "ch/a b.tex");
+        assert_eq!(relative("C:/p", "c:/P/-a.tex"), "./-a.tex");
+        assert_eq!(relative("C:/p", "C:/pq/a.tex"), "C:/pq/a.tex");
+        assert_eq!(relative("C:/p", "D:/a.tex"), "D:/a.tex");
     }
 
     #[test]
