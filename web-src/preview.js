@@ -1,5 +1,5 @@
 import { connectControls } from "./controls.js";
-import { Parts } from "./logic.js";
+import { Parts, statusText } from "./logic.js";
 import { createViewer, explain } from "./viewer.js";
 
 const find = (id) => document.getElementById(id);
@@ -52,7 +52,7 @@ function notice(text, tooLarge = false) {
 function draw() {
   find("name").textContent = fileName(state.pdf);
   find("name").title = state.pdf;
-  find("status").textContent = { running: "Compiling…", failed: "Compile failed", done: "Up to date", idle: "" }[state.status];
+  find("status").textContent = statusText(state.status);
   find("status").dataset.status = state.status;
   find("compile").textContent = running() ? "Stop" : "Compile";
   find("empty").hidden = state.hasPdf || running() || state.status === "failed";
@@ -112,7 +112,7 @@ openidea.onMessage((text) => {
     case "state":
       return onState(message);
     case "saved":
-      return send({ op: "saved", seq: message.seq });
+      return send({ op: "saved" });
     case "changed":
       return send({ op: "open" });
     case "part":

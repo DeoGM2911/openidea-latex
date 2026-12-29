@@ -36,3 +36,8 @@ export function restore(view, pageCount) {
   if (view.page > pageCount) return { page: pageCount, top: 0, zoom };
   return { page: view.page, top: Math.min(Math.max(Number(view.top) || 0, 0), 1), zoom };
 }
+
+/** What the header says about the last compile. */
+export function statusText(status) {
+  return { running: "Compiling…", failed: "Compile failed", stale: "Out of date", done: "Up to date" }[status] ?? "";
+}

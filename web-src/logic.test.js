@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { Parts, restore } from "./logic.js";
+import { Parts, restore, statusText } from "./logic.js";
 
 const part = (index, count, text, pdf = "a.pdf") => ({ pdf, index, count, data: btoa(text) });
 const text = (bytes) => new TextDecoder().decode(bytes);
@@ -47,4 +47,10 @@ test("a first look starts at the top, fitted to the width", () => {
   const first = { page: 1, top: 0, zoom: "page-width" };
   assert.deepEqual(restore(null, 4), first);
   assert.deepEqual(restore({ page: "x", top: -3, zoom: {} }, 4), first);
+});
+
+test("an old PDF is called out of date", () => {
+  assert.equal(statusText("stale"), "Out of date");
+  assert.equal(statusText("done"), "Up to date");
+  assert.equal(statusText("idle"), "");
 });

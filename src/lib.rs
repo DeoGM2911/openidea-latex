@@ -19,7 +19,6 @@ use target::{folder, normalize, pdf_path, relative, same, with_extension};
 
 const VIEW: &str = "preview";
 const PROGRAM: &str = "latexmk";
-const POLL: &str = "poll";
 const POLL_MS: u32 = 250;
 /// How much of latexmk's output is kept, for failures that leave no error in the log.
 const TAIL_BYTES: usize = 4096;
@@ -33,15 +32,19 @@ pub struct Main {
     outcomes: BTreeMap<String, Outcome>,
     /// Page, scroll position and zoom by PDF: the IDE rebuilds a preview on every tab switch.
     views: BTreeMap<String, Value>,
-    /// Numbers the saves, so that several previews reporting one save compile once.
+    /// Counts the saves of LaTeX files.
     save: u64,
-    saved_in: Option<String>,
+    /// The last save in each project, by [`project_key`].
+    saves: BTreeMap<String, u64>,
+    /// The last save each document's compile includes.
+    compiled: BTreeMap<String, u64>,
     started: u64,
 }
 
 /// A running latexmk.
 struct Run {
     child: Child,
+    /// Names the timer that watches this run, and its task.
     id: String,
     /// Shows the compile in the IDE and keeps an idle plugin, and so its process, alive.
     _task: Option<Task>,
@@ -69,6 +72,12 @@ impl Document {
         let root = project.root()?;
         let files = ProjectFiles::new(&project)?;
         let target = target::resolve(&open, chosen_main(&root)?.as_deref(), &root, &files);
+        if !is_inside(&target, &root) {
+            let name = file_name(&target);
+            return Err(
+                format!("{name} is outside the open project. Open its folder as a project to compile it.").into()
+            );
+        }
         Ok(Self { root, target, project })
     }
 }
@@ -86,7 +95,7 @@ impl Plugin for Main {
 
     fn run_command(&mut self, id: &str, ctx: &Invocation, _arg: Option<&str>) -> Result<Option<String>, Error> {
         match id {
-            "compile" => self.compile(&Document::of(ctx)?, None),
+            "compile" => self.compile(&Document::of(ctx)?, true),
             "stop" => {
                 let target = Document::of(ctx)?.target;
                 self.stop(&target);
@@ -130,16 +139,17 @@ impl Plugin for Main {
     fn handle_events(&mut self, events: &[Event], _ctx: &Invocation) {
         for event in events {
             match event {
-                Event::Timer(id) if id == POLL => self.poll(),
+                Event::Timer(id) => self.poll(id),
                 Event::FileSaved(path) if has_extension(path, &["tex", "bib", "sty", "cls"]) => {
                     self.save += 1;
-                    self.saved_in = host::project_of(path).and_then(|project| project.root().ok());
-                    // Only pages on screen answer, so hidden documents are not compiled.
-                    post(&json!({"op": "saved", "seq": self.save}));
+                    if let Some(root) = host::project_of(path).and_then(|project| project.root().ok()) {
+                        self.saves.insert(project_key(&root), self.save);
+                    }
+                    // Only pages on screen answer. The others catch up when they open again.
+                    post(&json!({"op": "saved"}));
                 }
                 Event::ProjectClosed(root) => {
-                    let inside = format!("{}/", normalize(root).to_lowercase());
-                    self.stop_where(|target, _| target.to_lowercase().starts_with(&inside));
+                    self.stop_where(|target, _| is_inside(target, root));
                 }
                 Event::Other { kind, data } if kind == "task-cancelled" => {
                     let id: String = serde_json::from_str(data).unwrap_or_default();
@@ -180,22 +190,35 @@ impl Views for Main {
             }
             _ => {}
         }
-        let document = Document::of(ctx)?;
+        let document = match Document::of(ctx) {
+            Ok(document) => document,
+            Err(error) => {
+                // An error returned from here would only reach the IDE's log.
+                post(&json!({"op": "unreadable", "to": request["from"], "message": plain(&error), "tooLarge": false}));
+                return Ok(());
+            }
+        };
+        let Document { project, root, target } = &document;
+        let outdated = self.is_stale(root, target) && host::setting_bool("compileOnSave").unwrap_or(true);
         match text("op")? {
-            "open" => {}
-            "compile" => self.compile(&document, None),
-            "stop" => self.stop(&document.target),
-            "saved" => {
-                let here =
-                    self.saved_in.as_ref().is_some_and(|root| same(&normalize(root), &normalize(&document.root)));
-                if here && host::setting_bool("compileOnSave").unwrap_or(true) {
-                    self.compile(&document, request["seq"].as_u64());
+            "open" => {
+                let compiled_before =
+                    self.compiled.contains_key(target) || project.exists(&pdf_path(target)).unwrap_or(false);
+                if outdated && compiled_before {
+                    self.compile(&document, false);
                 }
             }
+            "saved" => {
+                if outdated {
+                    self.compile(&document, false);
+                }
+            }
+            "compile" => self.compile(&document, false),
+            "stop" => self.stop(target),
             op => return Err(format!("unknown message from the preview: {op}").into()),
         }
         // The page may now belong to another document, so it always gets its own answer.
-        let mut state = self.state(&document.project, &document.target);
+        let mut state = self.state(project, target);
         state["to"] = request["from"].clone();
         post(&state);
         Ok(())
@@ -205,15 +228,21 @@ impl Views for Main {
 register_plugin!(Main, views);
 
 impl Main {
-    /// Compiles now, or once more after the running compile. `save` is `None` when the user asked.
-    fn compile(&mut self, document: &Document, save: Option<u64>) {
-        if self.jobs.request(&document.target, save) == Ask::Start {
-            self.start(&document.project, &document.target, save.is_none());
+    /// Compiles now, or once more after the running compile. `may_ask`: see [`ready`].
+    fn compile(&mut self, document: &Document, may_ask: bool) {
+        if self.jobs.request(&document.target) == Ask::Start {
+            self.start(&document.project, &document.target, may_ask);
         }
     }
 
-    fn start(&mut self, project: &Project, target: &str, asked: bool) {
-        match self.launch(project, target, asked) {
+    /// Something in the project was saved after the document's last compile began.
+    fn is_stale(&self, root: &str, target: &str) -> bool {
+        self.saves.get(&project_key(root)).is_some_and(|save| *save > self.compiled.get(target).copied().unwrap_or(0))
+    }
+
+    fn start(&mut self, project: &Project, target: &str, may_ask: bool) {
+        self.compiled.insert(target.to_owned(), self.save);
+        match self.launch(project, target, may_ask) {
             Ok(run) => self.jobs.started(target, run),
             Err(error) => {
                 self.jobs.finished(target);
@@ -224,8 +253,8 @@ impl Main {
         post(&self.state(project, target));
     }
 
-    fn launch(&mut self, project: &Project, target: &str, asked: bool) -> Result<Run, Error> {
-        ready(project, asked)?;
+    fn launch(&mut self, project: &Project, target: &str, may_ask: bool) -> Result<Run, Error> {
+        ready(project, may_ask)?;
         let root = normalize(&project.root()?);
         let dir = folder(target);
         let rc = [".latexmkrc", "latexmkrc"]
@@ -236,38 +265,35 @@ impl Main {
         // latexmk starts in the project folder. Leaving that out of the path lets its name have any letters.
         let args = latexmk::compile_args(engine(), &relative(&root, target), rc.as_deref());
         let child = host::start(&Command::new(PROGRAM).args(args).env(latexmk::ENV.0, latexmk::ENV.1), Some(project))?;
-        host::schedule(POLL, POLL_MS)?;
         self.started += 1;
         let id = format!("compile-{}", self.started);
+        // A timer belongs to one window, and so do the messages sent when it fires: each run needs its own.
+        host::schedule(&id, POLL_MS)?;
         // The IDE shows at most four; a fifth compile runs without one.
         let task = host::begin_detached_task(&id, &format!("Compiling {}", file_name(target))).ok();
         Ok(Run { child, id, _task: task, tail: String::new() })
     }
 
-    /// Reads what the running compiles printed, and finishes those that ended.
-    fn poll(&mut self) {
-        let mut ended = Vec::new();
-        for (target, run) in self.jobs.running() {
-            match run.child.poll(1 << 20) {
-                Ok(chunk) => {
-                    run.tail.push_str(&chunk.stdout);
-                    run.tail.push_str(&chunk.stderr);
-                    run.tail = last_bytes(&run.tail, TAIL_BYTES).to_owned();
-                    if let Some(status) = chunk.status {
-                        ended.push((target.to_owned(), status == 0, std::mem::take(&mut run.tail)));
+    /// Reads what the compile `id` printed, and finishes it when it ended.
+    fn poll(&mut self, id: &str) {
+        let Some((target, run)) = self.jobs.running().find(|(_, run)| run.id == id) else { return };
+        let (ok, output) = match run.child.poll(1 << 20) {
+            Ok(chunk) => {
+                run.tail.push_str(&chunk.stdout);
+                run.tail.push_str(&chunk.stderr);
+                run.tail = last_bytes(&run.tail, TAIL_BYTES).to_owned();
+                let Some(status) = chunk.status else {
+                    if let Err(error) = host::schedule(id, POLL_MS) {
+                        host::log(LogLevel::Error, &format!("could not watch the compile: {error}"));
                     }
-                }
-                Err(error) => ended.push((target.to_owned(), false, plain(&error))),
+                    return;
+                };
+                (status == 0, std::mem::take(&mut run.tail))
             }
-        }
-        for (target, ok, output) in ended {
-            self.finish(&target, ok, &output);
-        }
-        if self.jobs.running().next().is_some()
-            && let Err(error) = host::schedule(POLL, POLL_MS)
-        {
-            host::log(LogLevel::Error, &format!("could not watch the compile: {error}"));
-        }
+            Err(error) => (false, plain(&error)),
+        };
+        let target = target.to_owned();
+        self.finish(&target, ok, &output);
     }
 
     fn finish(&mut self, target: &str, ok: bool, output: &str) {
@@ -282,11 +308,10 @@ impl Main {
         let message = (!ok && problems.is_empty()).then(|| latexmk::explain_output(output));
         publish(&project, target, &problems);
         self.outcomes.insert(target.to_owned(), Outcome { failed: !ok, problems, message });
-        if again && self.jobs.request(target, None) == Ask::Start {
-            // Nobody pressed Compile just now, so this must not open a prompt.
+        // Said before the next compile starts, so that steady editing still shows each finished PDF.
+        post(&self.state(&project, target));
+        if again && self.jobs.request(target) == Ask::Start {
             self.start(&project, target, false);
-        } else {
-            post(&self.state(&project, target));
         }
     }
 
@@ -320,6 +345,7 @@ impl Main {
         let status = match outcome {
             _ if self.jobs.is_active(target) => "running",
             Some(outcome) if outcome.failed => "failed",
+            Some(_) if self.is_stale(&project.root().unwrap_or_default(), target) => "stale",
             Some(_) => "done",
             None => "idle",
         };
@@ -336,21 +362,25 @@ impl Main {
     }
 }
 
-/// Makes sure latexmk may run. Only `asked`, a click or command, may open the approval prompt.
-fn ready(project: &Project, asked: bool) -> Result<(), Error> {
+/// Makes sure latexmk may run. OpenIDEA opens its approval prompt only for a command: neither a save nor a button
+/// in the preview's page counts as the user's action, so those say where to go instead.
+fn ready(project: &Project, may_ask: bool) -> Result<(), Error> {
     let state = match host::program_state(PROGRAM, Some(project))? {
-        ProgramState::NotApproved if asked => host::approve_program(PROGRAM).map_err(|error| match error {
+        ProgramState::NotApproved if may_ask => host::approve_program(PROGRAM).map_err(|error| match error {
             Error::NotFound(_) => {
-                "latexmk was not found. Install TeX Live or MiKTeX, restart OpenIDEA, then press Compile.".into()
+                "latexmk was not found. Install TeX Live or MiKTeX, restart OpenIDEA, then press ▶ above the editor."
+                    .into()
             }
-            Error::Cancelled => "latexmk was not approved. Press Compile to be asked again.".into(),
+            Error::Cancelled => "latexmk was not approved. Press ▶ above the editor to be asked again.".into(),
             other => other,
         })?,
         state => state,
     };
     match state {
         ProgramState::Ready => Ok(()),
-        ProgramState::NotApproved => Err("OpenIDEA needs your approval to run latexmk. Press Compile.".into()),
+        ProgramState::NotApproved => {
+            Err("OpenIDEA needs your approval to run latexmk. Press ▶ above the editor, or Ctrl+Alt+X.".into())
+        }
         ProgramState::Changed => {
             Err("latexmk changed since you approved it. Approve the new file in Settings › Plugins.".into())
         }
@@ -444,6 +474,15 @@ fn chosen_main(root: &str) -> Result<Option<String>, Error> {
     host::storage::get(&main_key(root))
 }
 
+/// `root` as a key: the same folder can be written with other slashes and letter case.
+fn project_key(root: &str) -> String {
+    normalize(root).trim_end_matches('/').to_lowercase()
+}
+
+fn is_inside(path: &str, root: &str) -> bool {
+    normalize(path).to_lowercase().strip_prefix(&project_key(root)).is_some_and(|rest| rest.starts_with('/'))
+}
+
 /// `path` written the way the project's own paths are.
 fn native(root: &str, path: &str) -> String {
     if root.contains('\\') { path.replace('/', "\\") } else { path.to_owned() }
@@ -533,10 +572,10 @@ mod tests {
         main.handle_events(&[Event::FileSaved(path.into())], &mock.invocation());
     }
 
-    /// The preview answers the last `saved` message, as a live page does.
+    /// The preview answers a `saved` message, as a live page does.
     fn answer_save(main: &mut Main, mock: &MockHost) {
-        let seq = messages(mock).into_iter().rfind(|m| m["op"] == "saved").expect("a saved message")["seq"].clone();
-        send(main, mock, json!({"op": "saved", "from": "p", "seq": seq}));
+        assert!(messages(mock).iter().any(|m| m["op"] == "saved"));
+        send(main, mock, json!({"op": "saved", "from": "p"}));
     }
 
     fn running(main: &mut Main) -> Vec<String> {
@@ -548,8 +587,20 @@ mod tests {
         for (_, run) in main.jobs.running() {
             if status == 0 { run.child.wait(1).map(drop).unwrap() } else { run.child.kill().unwrap() }
         }
-        let event = mock.fire_timer("poll").expect("a poll timer");
+        for id in mock.timers().keys() {
+            fire(main, mock, id);
+        }
+    }
+
+    fn fire(main: &mut Main, mock: &MockHost, timer: &str) {
+        let event = mock.fire_timer(timer).expect("a pending timer");
         main.handle_events(&[event], &mock.invocation());
+    }
+
+    fn open_document(mock: &MockHost, path: &str) {
+        mock.add_file(path, DOC);
+        mock.add_file_bytes(path, DOC.as_bytes());
+        mock.open_editor(path, "latex", DOC, &[]);
     }
 
     #[test]
@@ -591,7 +642,7 @@ mod tests {
         let state = last_state(&mock);
         assert_eq!((&state["status"], &state["hasPdf"]), (&json!("done"), &json!(true)));
         assert!(mock.tasks()[0].ended);
-        assert!(!mock.timers().contains_key("poll"));
+        assert!(mock.timers().is_empty());
     }
 
     #[test]
@@ -681,7 +732,108 @@ mod tests {
         assert!(running(&mut main).is_empty());
         let state = last_state(&mock);
         assert_eq!(state["status"], "failed");
-        assert!(state["message"].as_str().unwrap().contains("Press Compile"));
+        assert!(state["message"].as_str().unwrap().contains("above the editor"));
+    }
+
+    // OpenIDEA only asks for approval on a command: a web page's button does not count as a user action.
+    #[test]
+    fn the_previews_button_says_where_to_approve() {
+        let (mock, mut main) = (ide(), Main::default());
+        mock.set_program_state("latexmk", ProgramState::NotApproved);
+        send(&mut main, &mock, json!({"op": "compile", "from": "p"}));
+        assert!(last_state(&mock)["message"].as_str().unwrap().contains("above the editor"));
+    }
+
+    #[test]
+    fn the_command_says_when_latexmk_is_missing() {
+        let (mock, mut main) = (ide(), Main::default());
+        mock.set_program_state("latexmk", ProgramState::NotApproved);
+        main.run_command("compile", &mock.invocation(), None).unwrap();
+        assert!(last_state(&mock)["message"].as_str().unwrap().contains("was not found"));
+    }
+
+    #[test]
+    fn each_finished_pdf_is_shown_even_when_another_compile_follows() {
+        let (mock, mut main) = (ide(), Main::default());
+        send(&mut main, &mock, json!({"op": "compile", "from": "p"}));
+        save(&mut main, &mock, "/project/abc.tex");
+        answer_save(&mut main, &mock);
+        let before = messages(&mock).len();
+        end(&mut main, &mock, 0);
+        let after = messages(&mock).split_off(before);
+        assert_eq!(after.iter().map(|m| m["status"].clone()).collect::<Vec<_>>(), ["stale", "running"]);
+    }
+
+    #[test]
+    fn a_save_while_the_preview_was_hidden_compiles_when_it_returns() {
+        let (mock, mut main) = (ide(), Main::default());
+        send(&mut main, &mock, json!({"op": "compile", "from": "p"}));
+        end(&mut main, &mock, 0);
+        send(&mut main, &mock, json!({"op": "open", "from": "q"}));
+        assert!(running(&mut main).is_empty(), "nothing was saved");
+        save(&mut main, &mock, "/project/refs.bib");
+        send(&mut main, &mock, json!({"op": "open", "from": "r"}));
+        assert_eq!(running(&mut main), ["/project/abc.tex"]);
+    }
+
+    #[test]
+    fn opening_a_document_that_was_never_compiled_does_not_compile_it() {
+        let (mock, mut main) = (ide(), Main::default());
+        save(&mut main, &mock, "/project/refs.bib");
+        send(&mut main, &mock, json!({"op": "open", "from": "p"}));
+        assert!(running(&mut main).is_empty());
+    }
+
+    #[test]
+    fn with_auto_compile_off_an_old_pdf_is_not_called_up_to_date() {
+        let (mock, mut main) = (ide(), Main::default());
+        mock.set_setting("compileOnSave", "false");
+        send(&mut main, &mock, json!({"op": "compile", "from": "p"}));
+        end(&mut main, &mock, 0);
+        assert_eq!(last_state(&mock)["status"], "done");
+        save(&mut main, &mock, "/project/abc.tex");
+        answer_save(&mut main, &mock);
+        assert_eq!(last_state(&mock)["status"], "stale");
+    }
+
+    #[test]
+    fn saves_in_two_projects_at_once_reach_both() {
+        let (mock, mut main) = (ide(), Main::default());
+        mock.add_project("/other");
+        let saved = ["/project/abc.tex", "/other/x.tex"].map(|path| Event::FileSaved(path.into()));
+        main.handle_events(&saved, &mock.invocation());
+        answer_save(&mut main, &mock);
+        assert_eq!(running(&mut main), ["/project/abc.tex"]);
+    }
+
+    #[test]
+    fn a_file_outside_the_project_is_refused_with_the_reason() {
+        let (mock, mut main) = (ide(), Main::default());
+        open_document(&mock, "/elsewhere/x.tex");
+        send(&mut main, &mock, json!({"op": "compile", "from": "p"}));
+        assert!(running(&mut main).is_empty());
+        let reply = messages(&mock).pop().expect("an answer");
+        assert_eq!((&reply["op"], &reply["to"]), (&json!("unreadable"), &json!("p")));
+        assert!(reply["message"].as_str().unwrap().contains("x.tex is outside the open project"));
+        assert!(main.run_command("compile", &mock.invocation(), None).is_err());
+    }
+
+    // OpenIDEA ties a timer to the window that set it, and keeps one timer for each name.
+    #[test]
+    fn each_compile_is_watched_by_its_own_timer() {
+        let (mock, mut main) = (ide(), Main::default());
+        send(&mut main, &mock, json!({"op": "compile", "from": "p"}));
+        open_document(&mock, "/project/b.tex");
+        send(&mut main, &mock, json!({"op": "compile", "from": "q"}));
+        for (_, run) in main.jobs.running() {
+            run.child.wait(1).map(drop).unwrap();
+        }
+        let timers: Vec<String> = mock.timers().into_keys().collect();
+        assert_eq!(timers.len(), 2);
+        fire(&mut main, &mock, &timers[0]);
+        assert_eq!(running(&mut main), ["/project/b.tex"]);
+        fire(&mut main, &mock, &timers[1]);
+        assert!(running(&mut main).is_empty());
     }
 
     #[test]
