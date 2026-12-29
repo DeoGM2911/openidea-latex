@@ -1,0 +1,27 @@
+id = "deogm2911.latex"
+name = "LaTeX Live Preview"
+version = "0.1.0"
+description = "Compiles LaTeX with your installed latexmk and shows the PDF beside the source, updating on every save."
+authors = ["DeoGM2911"]
+homepage = "https://github.com/DeoGM2911/openidea-latex"
+license = "MIT"
+categories = ["languages", "tools"]
+icon = "icon.svg"
+engines.openidea = "^1.26"
+wasm = "dist/plugin.wasm"
+
+[capabilities]
+required = ["process:latexmk", "project.read", "events", "storage"]
+
+[[contributes.customEditors]]
+id = "preview"
+title = "PDF Preview"
+patterns = ["*.tex"]
+priority = "default"
+layout = "split"
+web = "web/preview.html"
+
+[[contributes.commands]]
+id = "trial"
+title = "LaTeX: Trial Compile"
+category = "LaTeX"

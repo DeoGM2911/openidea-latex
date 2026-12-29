@@ -1,0 +1,12 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>PDF Preview</title>
+<link rel="stylesheet" href="pdfjs/pdf_viewer.css">
+<style>
+  html, body { height: 100%; margin: 0; color: var(--openidea-fg); font: var(--openidea-font-size) var(--openidea-font-ui); }
+  #status { height: 28px; line-height: 28px; padding: 0 12px; }
+  #pages { position: absolute; inset: 28px 0 0; overflow: auto; }
+</style>
+<div id="status" role="status">Loading…</div>
+<div id="pages"><div class="pdfViewer"></div></div>
+<script type="module" src="preview.js"></script>
