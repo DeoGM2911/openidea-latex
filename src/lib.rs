@@ -1,8 +1,10 @@
 //! LaTeX Live Preview: compiles with the installed `latexmk` and shows the PDF beside the source.
 
+pub mod target;
+
 use openidea_plugin::host::{self, Command};
 use openidea_plugin::views::{View, ViewEvent, Viewport, Views};
-use openidea_plugin::{Context, Error, Invocation, Plugin, register_plugin};
+use openidea_plugin::{Context, Error, Invocation, Plugin, Project, register_plugin};
 use serde_json::json;
 
 const VIEW: &str = "preview";
@@ -43,6 +45,31 @@ impl Views for Main {
 
 register_plugin!(Main, views);
 
+/// The open project's files, as [`target::resolve`] sees them.
+pub struct ProjectFiles<'a> {
+    project: &'a Project,
+    /// Listed once: a chapter's document is looked for in every parent folder.
+    tex: Vec<String>,
+}
+
+impl<'a> ProjectFiles<'a> {
+    pub fn new(project: &'a Project) -> Result<Self, Error> {
+        let tex = project.find_files("**/*.tex", 5000)?;
+        Ok(Self { project, tex: tex.iter().map(|path| target::normalize(path)).collect() })
+    }
+}
+
+impl target::Files for ProjectFiles<'_> {
+    fn read(&self, path: &str) -> Option<String> {
+        // Older documents are often not UTF-8; the commands looked for are plain ASCII.
+        self.project.read_bytes(path).ok().map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    fn tex_files(&self, dir: &str) -> Vec<String> {
+        self.tex.iter().filter(|path| target::same(target::folder(path), dir)).cloned().collect()
+    }
+}
+
 fn base64(bytes: &[u8]) -> String {
     const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
@@ -53,4 +80,22 @@ fn base64(bytes: &[u8]) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openidea_plugin::mock::MockHost;
+
+    #[test]
+    fn a_chapter_finds_its_document_in_the_project() {
+        let mock = MockHost::install();
+        mock.set_project_root(Some("/p"));
+        mock.add_file("/p/ch/one.tex", "text");
+        mock.add_file("/p/main.tex", ""); // listed; its bytes are below
+        mock.add_file_bytes("/p/main.tex", b"% caf\xe9\n\\documentclass{book}\n\\include{ch/one}\n");
+        let project = mock.project();
+        let files = ProjectFiles::new(&project).unwrap();
+        assert_eq!(target::resolve("/p/ch/one.tex", None, "/p", &files), "/p/main.tex");
+    }
 }

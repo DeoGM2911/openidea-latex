@@ -1,0 +1,339 @@
+//! Which file to compile: the open one, unless there really is a main document.
+
+pub trait Files {
+    fn read(&self, path: &str) -> Option<String>;
+    /// `.tex` files directly in `dir`, absolute, with `/` separators.
+    fn tex_files(&self, dir: &str) -> Vec<String>;
+}
+
+/// The file to compile when `open` is shown. `chosen` is the project's "Set as Main File".
+pub fn resolve(open: &str, chosen: Option<&str>, project_root: &str, files: &impl Files) -> String {
+    let open = normalize(open);
+    let root = normalize(project_root);
+    let text = files.read(&open).unwrap_or_default();
+    if let Some(named) = root_comment(&text) {
+        let path = with_tex(&join(folder(&open), named));
+        if files.read(&path).is_some() {
+            return path;
+        }
+    }
+    if let Some(chosen) = chosen.map(normalize)
+        && files.read(&chosen).is_some()
+    {
+        return chosen;
+    }
+    if is_document(&text) {
+        return open;
+    }
+    let mut found = Vec::new();
+    let mut dir = folder(&open);
+    while same(dir, &root) || lower(dir).starts_with(&format!("{}/", lower(&root))) {
+        for path in files.tex_files(dir) {
+            if files.read(&path).is_some_and(|text| is_document(&text)) && includes(&path, &open, files) {
+                found.push(path);
+            }
+        }
+        if same(dir, &root) {
+            break;
+        }
+        dir = folder(dir);
+    }
+    match found.as_slice() {
+        [main] => main.clone(),
+        _ => open,
+    }
+}
+
+/// `abc.tex` gives `abc.pdf`, in the same folder.
+pub fn pdf_path(tex: &str) -> String {
+    with_extension(tex, "pdf")
+}
+
+/// `tex` with its extension replaced.
+pub fn with_extension(tex: &str, extension: &str) -> String {
+    let stem = tex.rfind('.').filter(|dot| !tex[*dot..].contains('/')).map_or(tex, |dot| &tex[..dot]);
+    format!("{stem}.{extension}")
+}
+
+/// `/` separators, without `.` and `..` parts.
+pub fn normalize(path: &str) -> String {
+    let path = path.replace('\\', "/");
+    let mut parts: Vec<&str> = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "." => {}
+            ".." if parts.len() > 1 => {
+                parts.pop();
+            }
+            _ => parts.push(part),
+        }
+    }
+    let joined = parts.join("/");
+    joined.strip_suffix('/').unwrap_or(&joined).to_owned()
+}
+
+/// The folder of a normalized path, without a trailing `/`.
+pub fn folder(path: &str) -> &str {
+    path.rfind('/').map_or("", |i| &path[..i])
+}
+
+/// `path` as seen from `dir`; absolute paths stay as they are.
+pub fn join(dir: &str, path: &str) -> String {
+    let path = path.replace('\\', "/");
+    if path.starts_with('/') || path.get(1..2) == Some(":") {
+        normalize(&path)
+    } else {
+        normalize(&format!("{dir}/{path}"))
+    }
+}
+
+/// Whether two normalized paths name the same file. Case is ignored: Windows and macOS do too.
+pub fn same(a: &str, b: &str) -> bool {
+    lower(a) == lower(b)
+}
+
+fn lower(path: &str) -> String {
+    path.to_lowercase()
+}
+
+fn with_tex(path: &str) -> String {
+    if lower(path).ends_with(".tex") { path.to_owned() } else { format!("{path}.tex") }
+}
+
+/// The file named by `% !TeX root = …` in the first lines.
+fn root_comment(text: &str) -> Option<&str> {
+    text.lines().take(5).find_map(|line| {
+        let rest = line.trim_start().strip_prefix('%')?.trim_start();
+        let (key, value) = rest.split_once('=')?;
+        let key: Vec<String> = key.split_whitespace().map(str::to_lowercase).collect();
+        (key == ["!tex", "root"]).then(|| value.trim()).filter(|value| !value.is_empty())
+    })
+}
+
+fn is_document(text: &str) -> bool {
+    text.lines().any(|line| code(line).contains("\\documentclass"))
+}
+
+/// `line` up to its comment; `\%` is a percent sign, not a comment.
+fn code(line: &str) -> &str {
+    let mut escaped = false;
+    for (i, c) in line.char_indices() {
+        if c == '%' && !escaped {
+            return &line[..i];
+        }
+        escaped = c == '\\' && !escaped;
+    }
+    line
+}
+
+/// Whether `main` pulls in `wanted`, directly or through other files. TeX looks files up
+/// from the document's folder, wherever the `\input` stands.
+fn includes(main: &str, wanted: &str, files: &impl Files) -> bool {
+    const MOST_FILES: usize = 200;
+    let dir = folder(main);
+    let mut seen = vec![main.to_owned()];
+    let mut next = 0;
+    while next < seen.len() && seen.len() <= MOST_FILES {
+        let text = files.read(&seen[next]).unwrap_or_default();
+        next += 1;
+        for name in text.lines().flat_map(|line| included(code(line))) {
+            let path = with_tex(&join(dir, &name));
+            if same(&path, wanted) {
+                return true;
+            }
+            if !seen.iter().any(|old| same(old, &path)) {
+                seen.push(path);
+            }
+        }
+    }
+    false
+}
+
+/// The files one line of code includes.
+fn included(line: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    for command in ["\\input", "\\include", "\\subfile"] {
+        for (at, _) in line.match_indices(command) {
+            let rest = &line[at + command.len()..];
+            if rest.starts_with(|c: char| c.is_ascii_alphabetic()) {
+                continue; // \inputenc, \includegraphics, …
+            }
+            let rest = rest.trim_start();
+            let name = match rest.strip_prefix('{') {
+                Some(group) => group.split('}').next(),
+                None => rest.split_whitespace().next(),
+            };
+            names.extend(name.map(|name| name.trim().trim_matches('"').to_owned()).filter(|name| !name.is_empty()));
+        }
+    }
+    names
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    const DOC: &str = "\\documentclass{article}\n\\begin{document}Hi\\end{document}\n";
+
+    struct Fake(BTreeMap<String, String>);
+
+    impl Files for Fake {
+        fn read(&self, path: &str) -> Option<String> {
+            self.0.get(path).cloned()
+        }
+        fn tex_files(&self, dir: &str) -> Vec<String> {
+            let inside =
+                |p: &&String| p.strip_prefix(dir).and_then(|p| p.strip_prefix('/')).is_some_and(|p| !p.contains('/'));
+            self.0.keys().filter(|p| p.ends_with(".tex")).filter(inside).cloned().collect()
+        }
+    }
+
+    fn files(list: &[(&str, &str)]) -> Fake {
+        Fake(list.iter().map(|(p, t)| (format!("C:/p/{p}"), (*t).to_owned())).collect())
+    }
+
+    fn check(list: &[(&str, &str)], open: &str, chosen: Option<&str>, expected: &str) {
+        assert_eq!(resolve(open, chosen, "C:/p", &files(list)), expected);
+    }
+
+    fn main_with(body: &str) -> String {
+        format!("\\documentclass{{book}}\n\\begin{{document}}\n{body}\n\\end{{document}}\n")
+    }
+
+    #[test]
+    fn no_main_compiles_itself() {
+        check(&[("abc.tex", DOC), ("main.tex", DOC)], "C:/p/abc.tex", None, "C:/p/abc.tex");
+    }
+
+    #[test]
+    fn a_document_is_itself_even_when_included() {
+        check(&[("abc.tex", DOC), ("main.tex", &main_with("\\input{abc}"))], "C:/p/abc.tex", None, "C:/p/abc.tex");
+    }
+
+    #[test]
+    fn no_documentclass_is_still_itself_next_to_an_unrelated_main() {
+        check(&[("abc.tex", "text"), ("main.tex", DOC)], "C:/p/abc.tex", None, "C:/p/abc.tex");
+    }
+
+    #[test]
+    fn root_comment_wins_over_the_chosen_file() {
+        let list = [("ch/one.tex", "% !TeX root = ../main.tex\ntext"), ("main.tex", DOC), ("other.tex", DOC)];
+        check(&list, "C:/p/ch/one.tex", Some("C:/p/other.tex"), "C:/p/main.tex");
+        let lower = [("ch/one.tex", "\n%!TEX ROOT=../main\ntext"), ("main.tex", DOC)];
+        check(&lower, "C:/p/ch/one.tex", None, "C:/p/main.tex");
+    }
+
+    #[test]
+    fn root_comment_counts_only_at_the_top() {
+        let late = "1\n2\n3\n4\n5\n% !TeX root = main.tex\n";
+        check(&[("abc.tex", late), ("main.tex", DOC)], "C:/p/abc.tex", None, "C:/p/abc.tex");
+    }
+
+    #[test]
+    fn root_comment_to_a_missing_file_falls_through() {
+        let list = [("one.tex", "% !TeX root = gone.tex\n"), ("main.tex", DOC)];
+        check(&list, "C:/p/one.tex", Some("C:/p/main.tex"), "C:/p/main.tex");
+        check(&list, "C:/p/one.tex", None, "C:/p/one.tex");
+    }
+
+    #[test]
+    fn chosen_wins_over_documentclass() {
+        check(&[("abc.tex", DOC), ("main.tex", DOC)], "C:/p/abc.tex", Some("C:/p/main.tex"), "C:/p/main.tex");
+    }
+
+    #[test]
+    fn a_chosen_file_that_was_deleted_is_ignored() {
+        check(&[("abc.tex", DOC)], "C:/p/abc.tex", Some("C:/p/gone.tex"), "C:/p/abc.tex");
+    }
+
+    #[test]
+    fn a_chapter_compiles_the_document_that_includes_it() {
+        for include in
+            ["\\include{ch/one}", "\\input{ch/one.tex}", "\\input ch/one\n", "\\subfile{ ch/one }", "\\input{./ch/one}"]
+        {
+            check(
+                &[("ch/one.tex", "text"), ("main.tex", &main_with(include))],
+                "C:/p/ch/one.tex",
+                None,
+                "C:/p/main.tex",
+            );
+        }
+    }
+
+    #[test]
+    fn a_chapter_included_through_another_file() {
+        let list =
+            [("ch/one.tex", "text"), ("parts.tex", "\\input{ch/one}"), ("main.tex", &main_with("\\input{parts}"))];
+        check(&list, "C:/p/ch/one.tex", None, "C:/p/main.tex");
+    }
+
+    #[test]
+    fn two_documents_including_it_is_ambiguous() {
+        let main = main_with("\\input{one}");
+        check(&[("one.tex", "text"), ("a.tex", &main), ("b.tex", &main)], "C:/p/one.tex", None, "C:/p/one.tex");
+    }
+
+    #[test]
+    fn comments_do_not_count() {
+        check(&[("abc.tex", "x"), ("main.tex", &main_with("% \\input{abc}"))], "C:/p/abc.tex", None, "C:/p/abc.tex");
+        check(
+            &[("abc.tex", "x"), ("main.tex", &main_with("50\\%\\input{abc}"))],
+            "C:/p/abc.tex",
+            None,
+            "C:/p/main.tex",
+        );
+        check(
+            &[("abc.tex", "% \\documentclass{x}"), ("main.tex", &main_with("\\input{abc}"))],
+            "C:/p/abc.tex",
+            None,
+            "C:/p/main.tex",
+        );
+    }
+
+    #[test]
+    fn similar_commands_do_not_count() {
+        check(&[("abc.tex", "x"), ("main.tex", &main_with("\\inputenc{abc}"))], "C:/p/abc.tex", None, "C:/p/abc.tex");
+    }
+
+    #[test]
+    fn an_include_loop_ends() {
+        let list = [
+            ("one.tex", "x"),
+            ("a.tex", "\\input{b}"),
+            ("b.tex", "\\input{a}"),
+            ("main.tex", &main_with("\\input{a}")),
+        ];
+        check(&list, "C:/p/one.tex", None, "C:/p/one.tex");
+    }
+
+    #[test]
+    fn stops_at_the_project_root() {
+        let mut f = files(&[("sub/one.tex", "x")]);
+        f.0.insert("C:/main.tex".into(), main_with("\\input{p/sub/one}"));
+        assert_eq!(resolve("C:/p/sub/one.tex", None, "C:/p", &f), "C:/p/sub/one.tex");
+    }
+
+    #[test]
+    fn windows_paths_with_spaces_and_accents() {
+        let f = files(&[("Luận văn/abc.tex", "x"), ("Luận văn/main.tex", &main_with("\\input{abc}"))]);
+        assert_eq!(resolve("C:\\p\\Luận văn\\abc.tex", None, "C:\\p", &f), "C:/p/Luận văn/main.tex");
+        assert_eq!(resolve("C:\\p\\Luận văn\\new.tex", None, "C:\\p", &f), "C:/p/Luận văn/new.tex");
+    }
+
+    #[test]
+    fn letter_case_does_not_matter() {
+        check(
+            &[("ch/one.tex", "x"), ("main.tex", &main_with("\\input{Ch/One}"))],
+            "C:/p/ch/one.tex",
+            None,
+            "C:/p/main.tex",
+        );
+    }
+
+    #[test]
+    fn pdf_has_the_same_name() {
+        assert_eq!(pdf_path("C:/p/my abc.v2.tex"), "C:/p/my abc.v2.pdf");
+        assert_eq!(pdf_path("C:/p/ABC.TEX"), "C:/p/ABC.pdf");
+    }
+}
