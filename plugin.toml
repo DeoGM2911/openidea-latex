@@ -76,9 +76,27 @@ menu = "editor.context"
 command = "clear-main"
 when = "editorLangId == latex"
 
+# A command's `when` keeps its shortcut to LaTeX files. None of these is used by OpenIDEA's own keymaps.
+# web-src/logic.js has the first two again, for when the preview has focus.
 [[contributes.keymaps]]
 command = "compile"
 key = "Ctrl+Alt+X"
+
+[[contributes.keymaps]]
+command = "stop"
+key = "Ctrl+Alt+Shift+X"
+
+[[contributes.keymaps]]
+command = "set-main"
+key = "Ctrl+Alt+Shift+M"
+
+[[contributes.keymaps]]
+command = "clear-main"
+key = "Ctrl+Alt+Shift+D"
+
+[[contributes.keymaps]]
+command = "clean"
+key = "Ctrl+Alt+Shift+F"
 
 [contributes.settings]
 schema = "settings.schema.json"

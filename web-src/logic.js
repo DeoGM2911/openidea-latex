@@ -52,5 +52,18 @@ export function isUnsaved(text, bytes) {
 /** What the header says about the last compile. */
 export function statusText(status, unsaved = false) {
   if (unsaved && status === "done") return "Out of date";
-  return { running: "Compiling…", failed: "Compile failed", stale: "Out of date", done: "Up to date" }[status] ?? "";
+  const texts = {
+    running: "Compiling…",
+    failed: "Compile failed",
+    stopped: "Stopped",
+    stale: "Out of date",
+    done: "Up to date",
+  };
+  return texts[status] ?? "";
+}
+
+/** The plugin's command for a key press in the page: OpenIDEA only passes its own shortcuts on from here. */
+export function keyCommand({ code, ctrlKey, altKey, shiftKey, metaKey }) {
+  if (code !== "KeyX" || !ctrlKey || !altKey || metaKey) return null;
+  return shiftKey ? "stop" : "compile";
 }

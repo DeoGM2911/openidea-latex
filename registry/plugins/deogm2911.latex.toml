@@ -3,4 +3,4 @@ repository = "https://github.com/DeoGM2911/openidea-latex"
 [[versions]]
 version = "0.1.0"
 package = "https://github.com/DeoGM2911/openidea-latex/releases/download/v0.1.0/deogm2911.latex-0.1.0.oiplugin"
-sha256 = "53e427aa794c306469b96a6dcd9bcc014e910ab9cfd337a88b6b88cba798e991"
+sha256 = "de65cb2033988f4dc858e0378276e200e71d20142aa1d9ffb1e553f06b8fedb9"

@@ -8,6 +8,8 @@
   - `\foo` gives an error that opens its line, and the error clears when fixed.
   - `samples/thesis/chapters/one.tex` builds `main.pdf` with its bibliography.
   - A `.pdf` opens in a tab. TexLab completion still works.
-- **Automated:** 72 Rust tests, 3 runs with real `latexmk`, 12 page tests, and 28 checks of the pages in Edge under
+- **Added after that and not yet tried in OpenIDEA:** the last good PDF after a fatal error, the shortcuts (also in the
+  preview), notifications when a compile can't start, the "Stopped" status, and errors and place after an idle unload.
+- **Automated:** 80 Rust tests, 3 runs with real `latexmk`, 14 page tests, and 32 checks of the pages in Edge under
   OpenIDEA's content security policy.
 - **Not checked in OpenIDEA:** two windows compiling at once, PDFs over 16 MB, macOS and Linux.

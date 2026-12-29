@@ -8,6 +8,11 @@ pub fn parts(pdf: &[u8]) -> Vec<String> {
     pdf.chunks(PART_BYTES).map(base64).collect()
 }
 
+/// Whether the file was written to its end.
+pub fn is_whole(pdf: &[u8]) -> bool {
+    pdf[pdf.len().saturating_sub(1024)..].windows(5).any(|bytes| bytes == b"%%EOF")
+}
+
 fn base64(bytes: &[u8]) -> String {
     const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);

@@ -1,5 +1,5 @@
 import { connectControls } from "./controls.js";
-import { isUnsaved, Parts, statusText } from "./logic.js";
+import { isUnsaved, keyCommand, Parts, statusText } from "./logic.js";
 import { createViewer, explain } from "./viewer.js";
 
 const find = (id) => document.getElementById(id);
@@ -118,6 +118,13 @@ const compile = () => send({ op: running() ? "stop" : "compile" });
 find("compile").onclick = compile;
 find("first-compile").onclick = compile;
 find("tab").onclick = () => send({ op: "tab", pdf: state.pdf });
+
+addEventListener("keydown", (event) => {
+  const command = keyCommand(event);
+  if (!command) return;
+  event.preventDefault();
+  if (!event.repeat) send({ op: command });
+});
 
 let remember;
 viewer.onChange(() => {

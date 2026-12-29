@@ -1,6 +1,7 @@
 //! LaTeX Live Preview: compiles with the installed `latexmk` and shows the PDF beside the source.
 
 pub mod jobs;
+mod kept;
 pub mod latexmk;
 pub mod pdf;
 pub mod target;
@@ -10,9 +11,10 @@ use latexmk::{Engine, Problem};
 use openidea_plugin::host::{self, Child, Command, Task};
 use openidea_plugin::views::{View, ViewEvent, Viewport, Views};
 use openidea_plugin::{
-    Context, Diagnostic, Error, Event, EventKind, Invocation, LogLevel, Plugin, Position, ProgramState, Project, Range,
-    Severity, register_plugin,
+    Context, Diagnostic, Error, Event, EventKind, Invocation, LogLevel, NotificationLevel, Plugin, Position,
+    ProgramState, Project, Range, Severity, register_plugin,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use target::{folder, normalize, pdf_path, relative, same, with_extension};
@@ -28,10 +30,8 @@ const MOST_PDF_BYTES: u64 = 16 << 20;
 #[derive(Default)]
 pub struct Main {
     jobs: Jobs<Run>,
-    /// How each document's last compile ended.
+    /// How each document's last compile ended. Failures are also stored: the IDE unloads an idle plugin.
     outcomes: BTreeMap<String, Outcome>,
-    /// Page, scroll position and zoom by PDF: the IDE rebuilds a preview on every tab switch.
-    views: BTreeMap<String, Value>,
     /// Counts the saves of LaTeX files.
     save: u64,
     /// The last save in each project, by [`project_key`].
@@ -49,13 +49,23 @@ struct Run {
     /// Shows the compile in the IDE and keeps an idle plugin, and so its process, alive.
     _task: Option<Task>,
     tail: String,
+    /// Started by the command, so there may be no preview to show why it failed.
+    by_command: bool,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct Outcome {
-    failed: bool,
+    end: End,
     problems: Vec<Problem>,
     message: Option<String>,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+enum End {
+    #[default]
+    Done,
+    Failed,
+    Stopped,
 }
 
 /// The document a preview or command is about.
@@ -95,7 +105,7 @@ impl Plugin for Main {
 
     fn run_command(&mut self, id: &str, ctx: &Invocation, _arg: Option<&str>) -> Result<Option<String>, Error> {
         match id {
-            "compile" => self.compile(&Document::of(ctx)?, true),
+            "compile" => self.compile(&Document::of(ctx)?, true)?,
             "stop" => {
                 let target = Document::of(ctx)?.target;
                 self.stop(&target);
@@ -180,8 +190,8 @@ impl Views for Main {
                 return host::open_location(text("file")?, u32::try_from(line).unwrap_or(0), 0);
             }
             "view" => {
-                self.views.insert(normalize(text("pdf")?), request["view"].clone());
-                return Ok(());
+                // Stored, because the IDE rebuilds a preview on every tab switch and unloads an idle plugin.
+                return host::storage::set(&view_key(text("pdf")?), &request["view"].to_string());
             }
             "load" => return send_pdf(ctx, text("pdf")?, &request["from"]),
             "tab" => {
@@ -200,22 +210,21 @@ impl Views for Main {
         };
         let Document { project, root, target } = &document;
         let outdated = self.is_stale(root, target) && host::setting_bool("compileOnSave").unwrap_or(true);
-        match text("op")? {
+        let compile = match text("op")? {
             "open" => {
-                let compiled_before =
-                    self.compiled.contains_key(target) || project.exists(&pdf_path(target)).unwrap_or(false);
-                if outdated && compiled_before {
-                    self.compile(&document, false);
-                }
+                outdated && (self.compiled.contains_key(target) || project.exists(&pdf_path(target)).unwrap_or(false))
             }
-            "saved" => {
-                if outdated {
-                    self.compile(&document, false);
-                }
+            "saved" => outdated,
+            "compile" => true,
+            "stop" => {
+                self.stop(target);
+                false
             }
-            "compile" => self.compile(&document, false),
-            "stop" => self.stop(target),
             op => return Err(format!("unknown message from the preview: {op}").into()),
+        };
+        if compile {
+            // The page shows why a compile could not start.
+            let _ = self.compile(&document, false);
         }
         // The page may now belong to another document, so it always gets its own answer.
         let mut state = self.state(project, target);
@@ -228,10 +237,11 @@ impl Views for Main {
 register_plugin!(Main, views);
 
 impl Main {
-    /// Compiles now, or once more after the running compile. `may_ask`: see [`ready`].
-    fn compile(&mut self, document: &Document, may_ask: bool) {
-        if self.jobs.request(&document.target) == Ask::Start {
-            self.start(&document.project, &document.target, may_ask);
+    /// Compiles now, or once more after the running compile. An error says why it could not start.
+    fn compile(&mut self, document: &Document, by_command: bool) -> Result<(), Error> {
+        match self.jobs.request(&document.target) {
+            Ask::Start => self.start(&document.project, &document.target, by_command),
+            Ask::Queued => Ok(()),
         }
     }
 
@@ -240,21 +250,46 @@ impl Main {
         self.saves.get(&project_key(root)).is_some_and(|save| *save > self.compiled.get(target).copied().unwrap_or(0))
     }
 
-    fn start(&mut self, project: &Project, target: &str, may_ask: bool) {
+    fn start(&mut self, project: &Project, target: &str, by_command: bool) -> Result<(), Error> {
         self.compiled.insert(target.to_owned(), self.save);
-        match self.launch(project, target, may_ask) {
-            Ok(run) => self.jobs.started(target, run),
-            Err(error) => {
-                self.jobs.finished(target);
-                let outcome = Outcome { failed: true, message: Some(plain(&error)), ..Outcome::default() };
-                self.outcomes.insert(target.to_owned(), outcome);
-            }
+        let started = self.launch(project, target, by_command).map(|run| self.jobs.started(target, run));
+        if let Err(error) = &started {
+            self.jobs.finished(target);
+            self.ended(
+                project,
+                target,
+                Outcome { end: End::Failed, message: Some(plain(error)), problems: Vec::new() },
+            );
         }
         post(&self.state(project, target));
+        started
     }
 
-    fn launch(&mut self, project: &Project, target: &str, may_ask: bool) -> Result<Run, Error> {
-        ready(project, may_ask)?;
+    /// Remembers how a compile ended, and shows its errors in the editor instead of the last compile's.
+    fn ended(&mut self, project: &Project, target: &str, outcome: Outcome) {
+        let before = self.outcome(target).unwrap_or_default();
+        publish(project, &before.problems, &outcome.problems);
+        let stored = if outcome.end == End::Failed {
+            let text = serde_json::to_string(&outcome).unwrap_or_default();
+            host::storage::set(&failed_key(target), &text)
+        } else {
+            host::storage::delete(&failed_key(target))
+        };
+        if let Err(error) = stored {
+            host::log(LogLevel::Warn, &format!("could not remember how the compile ended: {error}"));
+        }
+        self.outcomes.insert(target.to_owned(), outcome);
+    }
+
+    fn outcome(&self, target: &str) -> Option<Outcome> {
+        self.outcomes.get(target).cloned().or_else(|| {
+            let text = host::storage::get(&failed_key(target)).ok().flatten()?;
+            serde_json::from_str(&text).ok()
+        })
+    }
+
+    fn launch(&mut self, project: &Project, target: &str, by_command: bool) -> Result<Run, Error> {
+        ready(project, by_command)?;
         let root = normalize(&project.root()?);
         let dir = folder(target);
         let rc = [".latexmkrc", "latexmkrc"]
@@ -264,6 +299,9 @@ impl Main {
             .map(|rc| relative(&root, &rc));
         // latexmk starts in the project folder. Leaving that out of the path lets its name have any letters.
         let args = latexmk::compile_args(engine(), &relative(&root, target), rc.as_deref());
+        if let Err(error) = kept::keep(project, &pdf_path(target)) {
+            host::log(LogLevel::Warn, &format!("could not keep a copy of the PDF: {error}"));
+        }
         let child = host::start(&Command::new(PROGRAM).args(args).env(latexmk::ENV.0, latexmk::ENV.1), Some(project))?;
         self.started += 1;
         let id = format!("compile-{}", self.started);
@@ -271,12 +309,13 @@ impl Main {
         host::schedule(&id, POLL_MS)?;
         // The IDE shows at most four; a fifth compile runs without one.
         let task = host::begin_detached_task(&id, &format!("Compiling {}", file_name(target))).ok();
-        Ok(Run { child, id, _task: task, tail: String::new() })
+        Ok(Run { child, id, _task: task, tail: String::new(), by_command })
     }
 
     /// Reads what the compile `id` printed, and finishes it when it ended.
     fn poll(&mut self, id: &str) {
         let Some((target, run)) = self.jobs.running().find(|(_, run)| run.id == id) else { return };
+        let by_command = run.by_command;
         let (ok, output) = match run.child.poll(1 << 20) {
             Ok(chunk) => {
                 run.tail.push_str(&chunk.stdout);
@@ -293,10 +332,10 @@ impl Main {
             Err(error) => (false, plain(&error)),
         };
         let target = target.to_owned();
-        self.finish(&target, ok, &output);
+        self.finish(&target, ok, &output, by_command);
     }
 
-    fn finish(&mut self, target: &str, ok: bool, output: &str) {
+    fn finish(&mut self, target: &str, ok: bool, output: &str, by_command: bool) {
         let again = self.jobs.finished(target);
         let Some(project) = host::project_of(target) else { return };
         let problems = if ok {
@@ -306,12 +345,21 @@ impl Main {
             latexmk::parse_log(&log, folder(target))
         };
         let message = (!ok && problems.is_empty()).then(|| latexmk::explain_output(output));
-        publish(&project, target, &problems);
-        self.outcomes.insert(target.to_owned(), Outcome { failed: !ok, problems, message });
+        if let (Some(message), true) = (&message, by_command) {
+            // The editor marks errors that have a place; nothing outside the preview shows this one.
+            let mut lines = message.lines();
+            let first = lines.next().unwrap_or_default();
+            let more = if lines.next().is_some() { " Show the PDF preview to read what it said." } else { "" };
+            let title = format!("{} was not compiled", file_name(target));
+            host::notify(NotificationLevel::Error, &title, &format!("{first}{more}"));
+        }
+        let end = if ok { End::Done } else { End::Failed };
+        self.ended(&project, target, Outcome { end, problems, message });
         // Said before the next compile starts, so that steady editing still shows each finished PDF.
         post(&self.state(&project, target));
         if again && self.jobs.request(target) == Ask::Start {
-            self.start(&project, target, false);
+            // The page shows why a compile could not start.
+            let _ = self.start(&project, target, false);
         }
     }
 
@@ -332,6 +380,9 @@ impl Main {
             {
                 host::log(LogLevel::Warn, &format!("could not stop latexmk: {error}"));
             }
+            // The errors stay: they are still the last ones known.
+            let last = self.outcome(&target).unwrap_or_default();
+            self.outcomes.insert(target.clone(), Outcome { end: End::Stopped, message: None, ..last });
             if let Some(project) = host::project_of(&target) {
                 post(&self.state(&project, &target));
             }
@@ -341,23 +392,29 @@ impl Main {
     /// What a preview of `target` shows.
     fn state(&self, project: &Project, target: &str) -> Value {
         let pdf = pdf_path(target);
-        let outcome = self.outcomes.get(target);
-        let status = match outcome {
+        let outcome = self.outcome(target);
+        let status = match outcome.as_ref().map(|outcome| outcome.end) {
             _ if self.jobs.is_active(target) => "running",
-            Some(outcome) if outcome.failed => "failed",
-            Some(_) if self.is_stale(&project.root().unwrap_or_default(), target) => "stale",
-            Some(_) => "done",
+            Some(End::Failed) => "failed",
+            Some(End::Stopped) => "stopped",
+            Some(End::Done) if self.is_stale(&project.root().unwrap_or_default(), target) => "stale",
+            Some(End::Done) => "done",
             None => "idle",
         };
+        // After a good compile a missing PDF was removed on purpose; otherwise LaTeX did it.
+        let has_pdf =
+            project.exists(&pdf).unwrap_or(false) || (!matches!(status, "stale" | "done" | "idle") && kept::has(&pdf));
+        let view = host::storage::get(&view_key(&pdf)).ok().flatten();
+        let view = view.and_then(|text| serde_json::from_str::<Value>(&text).ok());
         json!({
             "op": "state",
             "target": target,
             "pdf": pdf,
-            "hasPdf": project.exists(&pdf).unwrap_or(false),
+            "hasPdf": has_pdf,
             "status": status,
-            "problems": outcome.map_or(&[][..], |outcome| &outcome.problems),
-            "message": outcome.and_then(|outcome| outcome.message.as_deref()),
-            "view": self.views.get(&pdf),
+            "problems": outcome.as_ref().map_or(&[][..], |outcome| &outcome.problems),
+            "message": outcome.as_ref().and_then(|outcome| outcome.message.as_deref()),
+            "view": view,
         })
     }
 }
@@ -396,8 +453,8 @@ fn engine() -> Engine {
     }
 }
 
-/// Shows `problems` in the editor and Problems view, and removes those of the document's last compile.
-fn publish(project: &Project, target: &str, problems: &[Problem]) {
+/// Shows `problems` in the editor and Problems view, and removes those of `before`, the document's last compile.
+fn publish(project: &Project, before: &[Problem], problems: &[Problem]) {
     let mut by_file: BTreeMap<&str, Vec<Diagnostic>> = BTreeMap::new();
     for problem in problems {
         if let (Some(file), Some(line)) = (&problem.file, problem.line) {
@@ -413,19 +470,11 @@ fn publish(project: &Project, target: &str, problems: &[Problem]) {
             by_file.entry(file).or_default().push(diagnostic);
         }
     }
-    // Kept in storage: the plugin may have been unloaded since the last compile.
-    let key = format!("problems:{target}");
-    let before = host::storage::get(&key).ok().flatten().unwrap_or_default();
-    let files: BTreeSet<&str> = before.lines().chain(by_file.keys().copied()).collect();
+    let files: BTreeSet<&str> = before.iter().chain(problems).filter_map(|problem| problem.file.as_deref()).collect();
     let root = project.root().unwrap_or_default();
     for file in files {
         // Files outside the project, such as installed packages, are refused; the preview lists their errors.
         let _ = host::publish_diagnostics(&native(&root, file), by_file.get(file).map_or(&[][..], Vec::as_slice));
-    }
-    let now: Vec<&str> = by_file.keys().copied().collect();
-    let stored = if now.is_empty() { host::storage::delete(&key) } else { host::storage::set(&key, &now.join("\n")) };
-    if let Err(error) = stored {
-        host::log(LogLevel::Warn, &format!("could not remember which files have errors: {error}"));
     }
 }
 
@@ -439,7 +488,13 @@ fn send_pdf(ctx: &Invocation, pdf: &str, to: &Value) -> Result<(), Error> {
     if let Some(message) = project.stat(pdf).ok().and_then(|stat| too_large(file_name(pdf), stat.size)) {
         return refused(message, true);
     }
-    let bytes = match project.read_bytes(pdf) {
+    let mut read = project.read_bytes(pdf);
+    if !read.as_ref().is_ok_and(|bytes| pdf::is_whole(bytes))
+        && let Some(bytes) = kept::read(pdf)
+    {
+        read = Ok(bytes);
+    }
+    let bytes = match read {
         Ok(bytes) => bytes,
         Err(error) => return refused(format!("{} can't be read: {}", file_name(pdf), plain(&error)), false),
     };
@@ -468,6 +523,14 @@ fn post(message: &Value) {
 
 fn main_key(root: &str) -> String {
     format!("main:{}", normalize(root))
+}
+
+fn failed_key(target: &str) -> String {
+    format!("failed:{target}")
+}
+
+fn view_key(pdf: &str) -> String {
+    format!("view:{}", normalize(pdf))
 }
 
 fn chosen_main(root: &str) -> Result<Option<String>, Error> {
@@ -745,11 +808,126 @@ mod tests {
     }
 
     #[test]
-    fn the_command_says_when_latexmk_is_missing() {
+    fn the_command_says_when_latexmk_is_missing_even_without_a_preview() {
         let (mock, mut main) = (ide(), Main::default());
         mock.set_program_state("latexmk", ProgramState::NotApproved);
-        main.run_command("compile", &mock.invocation(), None).unwrap();
+        // OpenIDEA shows a command's error as a notification.
+        let error = main.run_command("compile", &mock.invocation(), None).unwrap_err();
+        assert!(plain(&error).contains("was not found"));
         assert!(last_state(&mock)["message"].as_str().unwrap().contains("was not found"));
+    }
+
+    #[test]
+    fn a_failure_with_no_place_in_the_text_is_notified_to_who_ran_the_command() {
+        let (mock, mut main) = (ide(), Main::default());
+        send(&mut main, &mock, json!({"op": "compile", "from": "p"}));
+        end(&mut main, &mock, 1);
+        assert!(mock.notifications().is_empty(), "the preview was asked, and it shows the message");
+        main.run_command("compile", &mock.invocation(), None).unwrap();
+        end(&mut main, &mock, 1);
+        assert_eq!(mock.notifications().len(), 1);
+        mock.add_file_bytes("/project/abc.log", b"./abc.tex:3: Oops.\n");
+        main.run_command("compile", &mock.invocation(), None).unwrap();
+        end(&mut main, &mock, 1);
+        assert_eq!(mock.notifications().len(), 1, "the editor marks this one");
+    }
+
+    const PDF: &[u8] = b"%PDF-1.5 pages\n%%EOF\n";
+
+    /// The closest the mock gets to removing a file: it does not `exist`, and reading it gives nothing.
+    fn lose(mock: &MockHost, path: &str) {
+        mock.add_file_bytes(path, b"");
+    }
+
+    /// What a page gets when it asks for the PDF.
+    fn loaded(main: &mut Main, mock: &MockHost) -> Value {
+        send(main, mock, json!({"op": "load", "from": "p", "pdf": "/project/abc.pdf"}));
+        messages(mock).pop().unwrap()
+    }
+
+    #[test]
+    fn a_fatal_error_that_removes_the_pdf_leaves_the_last_pages() {
+        let (mock, mut main) = (ide(), Main::default());
+        mock.add_file_bytes("/project/abc.pdf", PDF);
+        send(&mut main, &mock, json!({"op": "compile", "from": "p"}));
+        lose(&mock, "/project/abc.pdf");
+        end(&mut main, &mock, 1);
+        // Also in a new page, after the plugin was unloaded.
+        let mut main = Main::default();
+        send(&mut main, &mock, json!({"op": "open", "from": "q"}));
+        let state = last_state(&mock);
+        assert_eq!((&state["status"], &state["hasPdf"]), (&json!("failed"), &json!(true)));
+        assert_eq!(loaded(&mut main, &mock)["data"], pdf::parts(PDF)[0]);
+    }
+
+    #[test]
+    fn a_half_written_pdf_does_not_replace_the_last_pages() {
+        let (mock, mut main) = (ide(), Main::default());
+        mock.add_file_bytes("/project/abc.pdf", PDF);
+        for _ in 0..2 {
+            send(&mut main, &mock, json!({"op": "compile", "from": "p"}));
+            mock.add_file_bytes("/project/abc.pdf", b"%PDF-1.5 pa");
+            send(&mut main, &mock, json!({"op": "stop", "from": "p"}));
+        }
+        assert_eq!(loaded(&mut main, &mock)["data"], pdf::parts(PDF)[0]);
+    }
+
+    #[test]
+    fn a_pdf_the_user_deleted_stays_gone() {
+        let (mock, mut main) = (ide(), Main::default());
+        mock.add_file_bytes("/project/abc.pdf", PDF);
+        send(&mut main, &mock, json!({"op": "compile", "from": "p"}));
+        end(&mut main, &mock, 0);
+        lose(&mock, "/project/abc.pdf");
+        send(&mut main, &mock, json!({"op": "open", "from": "q"}));
+        assert_eq!(last_state(&mock)["hasPdf"], false);
+    }
+
+    #[test]
+    fn each_document_keeps_its_own_last_pages() {
+        let (mock, mut main) = (ide(), Main::default());
+        let page = |n: usize| format!("%PDF-1.5 {n}\n%%EOF\n").into_bytes();
+        for n in 0..12 {
+            open_document(&mock, &format!("/project/d{n}.tex"));
+            mock.add_file_bytes(&format!("/project/d{n}.pdf"), &page(n));
+            send(&mut main, &mock, json!({"op": "compile", "from": "p"}));
+            lose(&mock, &format!("/project/d{n}.pdf"));
+            end(&mut main, &mock, 1);
+        }
+        for n in 0..12 {
+            send(&mut main, &mock, json!({"op": "load", "from": "p", "pdf": format!("/project/d{n}.pdf")}));
+            let reply = messages(&mock).pop().unwrap();
+            // Only the most recent documents are kept, and never another one's pages.
+            assert_eq!(reply["op"], if n < 4 { "unreadable" } else { "part" }, "{n}");
+            if n >= 4 {
+                assert_eq!(reply["data"], pdf::parts(&page(n))[0]);
+            }
+        }
+    }
+
+    #[test]
+    fn errors_and_place_survive_the_plugin_being_unloaded() {
+        let (mock, mut main) = (ide(), Main::default());
+        send(&mut main, &mock, json!({"op": "compile", "from": "p"}));
+        mock.add_file_bytes("/project/abc.log", b"./abc.tex:3: Oops.\n");
+        end(&mut main, &mock, 1);
+        let view = json!({"page": 3, "top": 0.5, "zoom": 1.2});
+        send(&mut main, &mock, json!({"op": "view", "from": "p", "pdf": "/project/abc.pdf", "view": view}));
+        let mut main = Main::default();
+        send(&mut main, &mock, json!({"op": "open", "from": "q"}));
+        let state = last_state(&mock);
+        assert_eq!((&state["status"], &state["view"]), (&json!("failed"), &view));
+        assert_eq!(state["problems"][0]["line"], 3);
+    }
+
+    #[test]
+    fn stopping_is_not_called_up_to_date() {
+        let (mock, mut main) = (ide(), Main::default());
+        send(&mut main, &mock, json!({"op": "compile", "from": "p"}));
+        end(&mut main, &mock, 0);
+        send(&mut main, &mock, json!({"op": "compile", "from": "p"}));
+        send(&mut main, &mock, json!({"op": "stop", "from": "p"}));
+        assert_eq!(last_state(&mock)["status"], "stopped");
     }
 
     #[test]
@@ -853,7 +1031,7 @@ mod tests {
         }
         send(&mut main, &mock, json!({"op": "stop", "from": "p"}));
         assert!(running(&mut main).is_empty());
-        assert_eq!(last_state(&mock)["status"], "idle");
+        assert_eq!(last_state(&mock)["status"], "stopped");
     }
 
     #[test]

@@ -4,7 +4,8 @@ An [OpenIDEA](https://github.com/l0ng-ai/openidea) plugin that compiles LaTeX an
 
 - **Compile** with the button above the editor or `Ctrl+Alt+X`: `abc.tex` gives `abc.pdf` in the same folder.
 - **Live preview:** the PDF is compiled again and refreshed on every save, keeping your page and zoom.
-- **Errors** are listed under the preview and marked in the editor. Click one to go to its line.
+- **Errors** are listed under the preview and marked in the editor. Click one to go to its line. If an error keeps
+  LaTeX from writing a PDF, the preview keeps showing the last good one.
 - **PDF files** open in a tab.
 
 Completion and navigation come from TexLab, which OpenIDEA already supports.
@@ -12,6 +13,19 @@ Completion and navigation come from TexLab, which OpenIDEA already supports.
 ## Requirements
 
 OpenIDEA 0.1.63 or later, and TeX Live or MiKTeX with `latexmk` on your `PATH`.
+
+## Shortcuts
+
+They work while a LaTeX file is open, and in its preview where marked. Change them in **Settings › Keymap**; the preview
+itself always uses these keys.
+
+| Keys | Command | In the preview |
+| --- | --- | --- |
+| `Ctrl+Alt+X` | Compile | yes |
+| `Ctrl+Alt+Shift+X` | Stop compiling | yes |
+| `Ctrl+Alt+Shift+M` | Set as main file | |
+| `Ctrl+Alt+Shift+D` | Clear main file | |
+| `Ctrl+Alt+Shift+F` | Clean helper files | |
 
 ## Update while you type
 
@@ -38,7 +52,9 @@ Settings › Plugins › LaTeX Live Preview: whether saving compiles, and the en
 | `process:latexmk` | Runs `latexmk` to compile your document. High risk: it runs a program on your machine. |
 | `project.read` | Reads your `.tex` files to find the main document, and the log and PDF to show them. |
 | `events` | Hears that a file was saved, to compile it again. |
-| `storage` | Remembers the main file you chose and which files have errors marked. |
+| `storage` | Remembers the main file you chose, the last errors, and your place in each PDF. |
+
+Copies of the last good PDFs of up to 8 documents are kept in the plugin's own folder, which uninstalling removes.
 
 The plugin uses no network. It never turns on TeX's shell escape. A `.latexmkrc` in your project can run code, as with
 `latexmk` itself; OpenIDEA only runs programs in projects you trust.

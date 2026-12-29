@@ -1,7 +1,7 @@
 //! The `latexmk` command line and the errors in TeX's log.
 
 use crate::target::join;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Engine {
@@ -11,7 +11,7 @@ pub enum Engine {
 }
 
 /// An error TeX reported; `line` is 1-based.
-#[derive(Clone, PartialEq, Debug, Serialize)]
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Problem {
     pub file: Option<String>,
     pub line: Option<u32>,
@@ -47,17 +47,16 @@ pub fn parse_log(log: &[u8], dir: &str) -> Vec<Problem> {
     let mut found: Vec<Problem> = Vec::new();
     for line in String::from_utf8_lossy(log).lines() {
         let problem = if let Some(message) = line.strip_prefix("! ") {
-            // "==> Fatal error occurred" only repeats that the errors above ended the run.
-            if message.trim_start().starts_with("==>") && !found.is_empty() {
-                continue;
-            }
             Problem { file: None, line: None, message: message.trim().to_owned() }
         } else if let Some((file, number, message)) = place(line) {
             Problem { file: Some(join(dir, file)), line: Some(number), message: message.trim().to_owned() }
         } else {
             continue;
         };
-        if !found.contains(&problem) {
+        // These only repeat that the errors above ended the run. A stop with a place can be the only one to have it.
+        let repeats =
+            problem.message.starts_with("==>") || (problem.line.is_none() && problem.message == "Emergency stop.");
+        if !found.contains(&problem) && (found.is_empty() || !repeats) {
             found.push(problem);
         }
         if found.len() == MOST {
@@ -164,6 +163,16 @@ mod tests {
     fn a_repeated_stop_after_an_error_is_not_news() {
         let log = b"./a.tex:3: Emergency stop.\n! ==> Fatal error occurred, no output PDF file produced!\n";
         assert_eq!(parse_log(log, "C:/p"), [problem("C:/p/a.tex", 3, "Emergency stop.")]);
+    }
+
+    #[test]
+    fn a_stop_adds_nothing_to_the_error_that_caused_it() {
+        // The last lines of real logs: a missing file, and a brace left open.
+        let log = b"! LaTeX Error: File `x.tex' not found.\n./a.tex:3: Emergency stop.\n./a.tex:3:  ==> Fatal error occurred, no output PDF file produced!\n";
+        let messages: Vec<String> = parse_log(log, "C:/p").into_iter().map(|p| p.message).collect();
+        assert_eq!(messages, ["LaTeX Error: File `x.tex' not found.", "Emergency stop."], "the second has the line");
+        let log = b"! File ended while scanning use of \\textbf .\n! Emergency stop.\n!  ==> Fatal error occurred, no output PDF file produced!\n";
+        assert_eq!(parse_log(log, "C:/p").len(), 1);
     }
 
     #[test]

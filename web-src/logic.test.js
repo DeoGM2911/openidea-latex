@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { isUnsaved, Parts, restore, statusText } from "./logic.js";
+import { isUnsaved, keyCommand, Parts, restore, statusText } from "./logic.js";
 
 const part = (index, count, text, pdf = "a.pdf") => ({ pdf, index, count, data: btoa(text) });
 const text = (bytes) => new TextDecoder().decode(bytes);
@@ -76,4 +76,23 @@ test("unsaved typing makes the PDF out of date", () => {
   assert.equal(statusText("done", true), "Out of date");
   assert.equal(statusText("running", true), "Compiling…");
   assert.equal(statusText("failed", true), "Compile failed");
+});
+
+test("a stopped compile is not called up to date", () => {
+  assert.equal(statusText("stopped"), "Stopped");
+});
+
+test("the plugin's shortcuts work in the page, on any keyboard layout", () => {
+  const key = (code, held = "") => ({
+    code,
+    ctrlKey: held.includes("c"),
+    altKey: held.includes("a"),
+    shiftKey: held.includes("s"),
+    metaKey: held.includes("m"),
+  });
+  assert.equal(keyCommand(key("KeyX", "ca")), "compile");
+  assert.equal(keyCommand(key("KeyX", "cas")), "stop");
+  for (const other of [key("KeyX", "c"), key("KeyX"), key("KeyX", "cam"), key("KeyC", "ca")]) {
+    assert.equal(keyCommand(other), null);
+  }
 });
