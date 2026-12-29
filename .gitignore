@@ -6,3 +6,8 @@ node_modules
 *.key
 *.oiplugin
 /.superpowers
+# What compiling the samples creates
+/samples/**
+!/samples/**/
+!/samples/**/*.tex
+!/samples/**/*.bib
