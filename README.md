@@ -3,8 +3,7 @@
 An [OpenIDEA](https://github.com/l0ng-ai/openidea) plugin that compiles LaTeX and shows the PDF beside the source.
 
 - **Compile** with the button above the editor or `Ctrl+Alt+X`: `abc.tex` gives `abc.pdf` in the same folder.
-- **Live preview:** the PDF is compiled again and refreshed on every save, keeping your page and zoom. With
-  OpenIDEA's autosave on, that is shortly after you stop typing.
+- **Live preview:** the PDF is compiled again and refreshed on every save, keeping your page and zoom.
 - **Errors** are listed under the preview and marked in the editor. Click one to go to its line.
 - **PDF files** open in a tab.
 
@@ -13,6 +12,12 @@ Completion and navigation come from TexLab, which OpenIDEA already supports.
 ## Requirements
 
 OpenIDEA 0.1.63 or later, and TeX Live or MiKTeX with `latexmk` on your `PATH`.
+
+## Update while you type
+
+OpenIDEA does not save while you type, and the plugin compiles saved files. For a preview that follows your typing, turn
+on **Settings › Appearance & Behavior › System Settings › Autosave › Save files if the IDE is idle for** and set it to
+1 second. It saves all open files. Without it, press `Ctrl+S`; the preview says when typing is not saved yet.
 
 ## Documents in several files
 
@@ -40,7 +45,7 @@ The plugin uses no network. It never turns on TeX's shell escape. A `.latexmkrc`
 
 ## Limits
 
-- It compiles saved files, not unsaved typing.
+- It compiles saved files, not unsaved typing. The hint about unsaved typing needs a UTF-8 file.
 - The side preview shows PDFs up to 16 MB; larger ones open in a tab (up to 64 MB).
 - Helper files (`.aux`, `.log`, …) stay beside the source. **LaTeX: Clean Helper Files** removes them.
 - After an update replaces `latexmk`, OpenIDEA asks you to approve it again.

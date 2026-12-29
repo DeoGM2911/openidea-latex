@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { Parts, restore, statusText } from "./logic.js";
+import { isUnsaved, Parts, restore, statusText } from "./logic.js";
 
 const part = (index, count, text, pdf = "a.pdf") => ({ pdf, index, count, data: btoa(text) });
 const text = (bytes) => new TextDecoder().decode(bytes);
@@ -53,4 +53,27 @@ test("an old PDF is called out of date", () => {
   assert.equal(statusText("stale"), "Out of date");
   assert.equal(statusText("done"), "Up to date");
   assert.equal(statusText("idle"), "");
+});
+
+test("typing that is not in the file yet is unsaved", () => {
+  const file = (content) => new TextEncoder().encode(content);
+  assert.equal(isUnsaved("a\nb\n", file("a\nb\n")), false);
+  assert.equal(isUnsaved("a\nbc\n", file("a\nb\n")), true);
+  assert.equal(isUnsaved("Luận văn", file("Luận văn")), false);
+});
+
+test("line endings and a byte order mark are not changes", () => {
+  const file = (content) => new TextEncoder().encode(content);
+  assert.equal(isUnsaved("a\nb", file("\ufeffa\r\nb")), false);
+  assert.equal(isUnsaved("a\r\nb", file("a\nb")), false);
+});
+
+test("a file in an old encoding is never called unsaved: its text can't be compared", () => {
+  assert.equal(isUnsaved("caf\u00e9", Uint8Array.from([99, 97, 102, 0xe9])), false);
+});
+
+test("unsaved typing makes the PDF out of date", () => {
+  assert.equal(statusText("done", true), "Out of date");
+  assert.equal(statusText("running", true), "Compiling…");
+  assert.equal(statusText("failed", true), "Compile failed");
 });

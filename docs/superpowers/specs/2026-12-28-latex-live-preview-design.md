@@ -18,8 +18,10 @@ the base. Items marked *(call)* are proposals the user can change.
    has the same name and folder as the compiled file: `abc.tex` produces `abc.pdf`.
 2. **Preview** the PDF beside the source, with page navigation, zoom and fit-to-width. A refresh
    keeps the page, scroll position and zoom.
-3. **Recompile on save.** With OpenIDEA's autosave on, this happens shortly after typing stops.
-   A setting turns it off.
+3. **Recompile on save.** A setting turns it off. OpenIDEA does not save while typing by default; its
+   setting "Save files if the IDE is idle for" (1 second) gives the live update, and the preview says
+   when typing is not saved yet. (Chosen by the user on 2026-12-28 over letting the plugin save, which
+   needs the high-risk `ide.commands` permission.)
 4. **Show errors** in the preview, the editor and the Problems view. Clicking one opens its line.
 5. **Open any `.pdf`** in the same viewer, in its own tab.
 

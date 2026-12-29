@@ -37,7 +37,20 @@ export function restore(view, pageCount) {
   return { page: view.page, top: Math.min(Math.max(Number(view.top) || 0, 0), 1), zoom };
 }
 
+const lines = (text) => text.replaceAll("\r\n", "\n");
+
+/** Whether the editor's `text` is not what the file's `bytes` say. */
+export function isUnsaved(text, bytes) {
+  try {
+    return lines(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) !== lines(text);
+  } catch {
+    // Not UTF-8: only OpenIDEA knows how it read the file.
+    return false;
+  }
+}
+
 /** What the header says about the last compile. */
-export function statusText(status) {
+export function statusText(status, unsaved = false) {
+  if (unsaved && status === "done") return "Out of date";
   return { running: "Compiling…", failed: "Compile failed", stale: "Out of date", done: "Up to date" }[status] ?? "";
 }

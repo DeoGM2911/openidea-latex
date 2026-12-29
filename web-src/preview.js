@@ -1,5 +1,5 @@
 import { connectControls } from "./controls.js";
-import { Parts, statusText } from "./logic.js";
+import { isUnsaved, Parts, statusText } from "./logic.js";
 import { createViewer, explain } from "./viewer.js";
 
 const find = (id) => document.getElementById(id);
@@ -16,6 +16,8 @@ let state = null;
 let shown = null;
 /** Where to open a PDF this page has not shown yet. */
 let firstView = null;
+/** Text was typed that is not in the file, and so not in the PDF. */
+let unsaved = false;
 
 const fileName = (path) => path.split("/").pop();
 const running = () => state?.status === "running";
@@ -29,6 +31,8 @@ function onState(next) {
   // Without `to` it is news about a document; with it, an answer to one page.
   if (next.to ? next.to !== me : next.target !== state?.target) return;
   const ended = running() && next.status !== "running";
+  // The compile reads the file, so typing that is not in it will be missing.
+  if (!running() && next.status === "running") checkUnsaved();
   state = next;
   if (next.pdf !== shown) {
     viewer.clear();
@@ -52,7 +56,7 @@ function notice(text, tooLarge = false) {
 function draw() {
   find("name").textContent = fileName(state.pdf);
   find("name").title = state.pdf;
-  find("status").textContent = statusText(state.status);
+  find("status").textContent = statusText(state.status, unsaved);
   find("status").dataset.status = state.status;
   find("compile").textContent = running() ? "Stop" : "Compile";
   find("empty").hidden = state.hasPdf || running() || state.status === "failed";
@@ -92,6 +96,24 @@ async function onPart(message) {
   }
 }
 
+let checks = 0;
+async function checkUnsaved() {
+  const check = ++checks;
+  const [{ text }, bytes] = await Promise.all([openidea.document.get(), openidea.document.bytes()]);
+  if (check !== checks) return;
+  unsaved = isUnsaved(text, bytes);
+  find("unsaved").hidden = !unsaved;
+  if (state) draw();
+}
+
+// Longer than OpenIDEA's shortest idle save, so that the hint stays away while saving works by itself.
+const UNSAVED_AFTER_MS = 2500;
+let typing;
+openidea.document.onChange(() => {
+  clearTimeout(typing);
+  typing = setTimeout(checkUnsaved, UNSAVED_AFTER_MS);
+});
+
 const compile = () => send({ op: running() ? "stop" : "compile" });
 find("compile").onclick = compile;
 find("first-compile").onclick = compile;
@@ -112,6 +134,7 @@ openidea.onMessage((text) => {
     case "state":
       return onState(message);
     case "saved":
+      checkUnsaved();
       return send({ op: "saved" });
     case "changed":
       return send({ op: "open" });
@@ -121,4 +144,6 @@ openidea.onMessage((text) => {
       if (message.to === me && !running()) notice(message.message, message.tooLarge);
   }
 });
+find("save-keys").textContent = navigator.platform.startsWith("Mac") ? "⌘S" : "Ctrl+S";
+checkUnsaved();
 send({ op: "open" });
