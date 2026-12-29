@@ -24,10 +24,10 @@ fn slashes(path: &Path) -> String {
 #[test]
 #[ignore = "needs TeX"]
 fn a_folder_with_spaces_and_accents_reports_the_right_line() {
-    // The project folder's own name may have letters that the Windows code page lacks.
-    let dir = folder("accents").join("Luận văn 1");
+    // Letters that both Western and Vietnamese Windows can pass on; "ậ" fails there in latexmk itself.
+    let dir = folder("accents").join("été 1");
     std::fs::create_dir(&dir).unwrap();
-    let tex = dir.join("bài abc.tex");
+    let tex = dir.join("é abc.tex");
     std::fs::write(&tex, "\\documentclass{article}\n\\begin{document}\nHi \\foo\n\\end{document}\n").unwrap();
     assert!(!latexmk(&dir, &compile_args(Engine::PdfLatex, &relative(&slashes(&dir), &slashes(&tex)), None)));
     let problems = parse_log(&std::fs::read(tex.with_extension("log")).unwrap(), &slashes(&dir));

@@ -45,8 +45,8 @@ The plugin uses no network. It never turns on TeX's shell escape. A `.latexmkrc`
 - Helper files (`.aux`, `.log`, …) stay beside the source. **LaTeX: Clean Helper Files** removes them.
 - After an update replaces `latexmk`, OpenIDEA asks you to approve it again.
 - A `.latexmkrc` that moves the output to another folder is not supported yet.
-- On Windows, `latexmk` can't open a file whose name or folder has letters outside the system's code page, such as "ậ".
-  The project folder itself may have any name.
+- On Windows, `latexmk` itself can't work in folders or on files whose names have letters outside the system's code
+  page, such as "ậ" or "ế". Use plain names, or turn on Windows' "Use Unicode UTF-8 for worldwide language support".
 - Remote projects are not supported.
 
 ## Build
