@@ -1,6 +1,6 @@
 # Changes
 
-## 0.3.0 (not released yet)
+## 0.3.0 (2026-12-29)
 
 **OpenIDEA keeps this update off until you review its new permissions** in Settings › Plugins. All four are optional:
 without them, everything from 0.2.0 still works.
