@@ -110,7 +110,8 @@ your computer's address, as with any request. It never turns on TeX's shell esca
   tables, code listings and the bibliography.
 - Formulas are drawn by KaTeX, which OpenIDEA contains, not by LaTeX. Commands of special packages, such as `physics` or
   `nicematrix`, appear in red. Equation numbers are left out, and references show the label's name. Your own commands are
-  read from saved files. Formulas over 8 KB are not drawn.
+  read from saved files of the open project; in a file outside it, only standard commands are known. Formulas over 8 KB are
+  not drawn.
 - Following stays still while the document compiles, and where a line has nothing in the PDF.
 - Dark pages reverse the lightness of photos as well.
 - Helper files (`.aux`, `.log`, …) stay beside the source. **LaTeX: Clean Helper Files** removes them.

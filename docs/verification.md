@@ -1,7 +1,11 @@
 # Verification of 0.4.0
 
-2026-12-30, Windows 11, TeX Live 2024, TexLab 5.26.0, KaTeX 0.19.1. Not tried in OpenIDEA yet.
+2026-12-30, Windows 11, TeX Live 2024, TexLab 5.26.0, KaTeX 0.19.1.
 
+- **In OpenIDEA:** the user tried the linked plugin and answered "Okay good"; results were not reported step by step. After
+  the shortcuts for environments were added, they first saw no cards for formulas, and then reported "it works now". The
+  cause was not established. OpenIDEA's log shows that the sample file was outside every open project at that time, where
+  the plugin can't read a document's own commands.
 - **Automated:** 253 Rust tests, 14 runs with real TeX, 1 with the installed TexLab, 1 that asks arXiv, 69 page tests, and
   116 checks of the pages in Edge (`npm run check`). The Edge checks fail when much else runs at the same time.
 - **Formulas:** 50 cards, as the plugin writes them, are drawn with KaTeX and OpenIDEA's options and compared with the text
@@ -11,8 +15,7 @@
 - **Speed**, in WebAssembly under Node: finding a formula in a 1 MB file takes 1 ms, reading the commands of a document with
   100 files 20 to 45 ms without the time to open them, and one lookup for following in 1 MB of link data (3,000
   paragraphs) 0.1 s. Not measured inside OpenIDEA.
-- **Not checked:** the hover card and the cursor's events inside OpenIDEA, following in link data of more than 1 MB, and
-  macOS and Linux.
+- **Not checked:** following in link data of more than 1 MB, and macOS and Linux.
 
 # Verification of 0.3.0
 
