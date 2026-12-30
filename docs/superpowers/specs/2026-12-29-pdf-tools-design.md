@@ -131,7 +131,7 @@ After edits that are not compiled yet, lines can be off by as many as were added
 
 - Sync data: files made by real pdfLaTeX, XeLaTeX and LuaLaTeX, with an included file, a moved output folder and spaces
   in the path. Each jump is compared with TeX's `synctex` program.
-- Time: a jump in the 131-page document takes under one second in an unoptimized test build, and is tried in OpenIDEA,
+- Time: a jump in the 131-page document takes under one second in an optimized build, and is tried in OpenIDEA,
   which stops a call after five.
 - Words: the samples and a document with each excluded case, compared with `texcount`.
 - Pages in Edge, now under OpenIDEA's content security policy: search over a refresh, the outline, dark pages, and both

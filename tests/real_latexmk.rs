@@ -4,7 +4,9 @@ use openidea_latex::latexmk::{ENV, Engine, clean_args, compile_args, parse_log};
 use openidea_latex::report::{
     failed_bibliographies, output_folders, parse_blg, parse_warnings, point_at_missing_files,
 };
+use openidea_latex::synctex::{Area, area_of, names, source_at};
 use openidea_latex::target::relative;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -172,4 +174,125 @@ fn latexmk_names_the_configured_folders() {
     // Nothing changed: the log is not named again.
     let places = output_folders(&compile(&dir).1);
     assert_eq!((places.pdf.as_deref(), places.log), (Some("build/pdf"), None));
+}
+
+/// The places TeX's own `synctex` answers, the best first.
+fn synctex(dir: &Path, args: &[&str]) -> Vec<BTreeMap<String, String>> {
+    let run = Command::new("synctex").args(args).current_dir(dir).output().unwrap();
+    let mut found: Vec<BTreeMap<String, String>> = Vec::new();
+    for line in String::from_utf8_lossy(&run.stdout).lines() {
+        if line.starts_with("Output:") {
+            found.push(BTreeMap::new());
+        } else if let (Some(place), Some((key, value))) = (found.last_mut(), line.split_once(':')) {
+            place.insert(key.into(), value.trim().into());
+        }
+    }
+    found
+}
+
+fn number(place: &BTreeMap<String, String>, key: &str) -> f64 {
+    place[key].parse().unwrap()
+}
+
+#[test]
+#[ignore = "needs TeX"]
+fn jumps_agree_with_synctex() {
+    let main = "\\documentclass{article}\n\\begin{document}\nFirst words here.\n\n% nothing\n\\input{ch/one}\n\\newpage\nLast page.\n\\begin{equation}\nx=1\n\\end{equation}\nEnd words.\n\\end{document}\n";
+    let chapter = "Chapter text\nover lines, long enough to break somewhere on the way to the right margin of this page, I hope,\nand on.\n\n\\section{Head}\n\n% comment\nMore words.\n";
+    std::thread::scope(|scope| {
+        for (engine, name) in
+            [(Engine::PdfLatex, "pdflatex"), (Engine::XeLatex, "xelatex"), (Engine::LuaLatex, "lualatex")]
+        {
+            scope.spawn(move || {
+                let dir = folder(&format!("jumps-{name}")).join("é 1");
+                std::fs::create_dir_all(dir.join("ch")).unwrap();
+                std::fs::write(dir.join("a.tex"), main).unwrap();
+                std::fs::write(dir.join("ch/one.tex"), chapter).unwrap();
+                std::fs::write(dir.join(".latexmkrc"), "$out_dir='build';").unwrap();
+                assert!(latexmk(&dir, &compile_args(engine, "a.tex", None)), "{name}");
+                let gz = std::fs::read(dir.join("build/a.synctex.gz")).unwrap();
+                let mut compared = 0;
+                for (file, text) in [("a.tex", main), ("ch/one.tex", chapter)] {
+                    let real = slashes(&dir.join(file));
+                    for line in 1..=text.lines().count() as u32 {
+                        let told = synctex(&dir, &["view", "-i", &format!("{line}:1:{file}"), "-o", "build/a.pdf"]);
+                        let ours = area_of(&gz, &real, line).unwrap();
+                        let tops: Vec<(f64, f64)> =
+                            told.iter().map(|p| (number(p, "Page"), number(p, "v") - number(p, "H"))).collect();
+                        // For a line that prints nothing it can choose the page number at the foot.
+                        if tops.first().is_none_or(|(_, top)| *top > 680.0) {
+                            assert!(ours.is_none_or(|area| area.y < 680.0), "{name} {file}:{line}: {ours:?}");
+                            continue;
+                        }
+                        let Some(Area { page: our_page, x, y, width, height }) = ours else {
+                            panic!("{name} {file}:{line}: nothing, synctex says {tops:?}");
+                        };
+                        let silent = |text: &str| text.trim().is_empty() || text.starts_with('%');
+                        if silent(text.lines().nth(line as usize - 1).unwrap()) {
+                            // There `synctex` takes the text above or below, now one and now the other.
+                            let lines: Vec<&str> = text.lines().collect();
+                            let above = (1..line).rev().find(|n| !silent(lines[*n as usize - 1]));
+                            let below = (line..=lines.len() as u32).find(|n| !silent(lines[*n as usize - 1]));
+                            let near =
+                                [above, below].into_iter().flatten().filter_map(|n| area_of(&gz, &real, n).unwrap());
+                            let tops: Vec<(u32, f64)> = near.map(|area| (area.page, area.y)).collect();
+                            assert!(tops.contains(&(our_page, y)), "{name} {file}:{line}: {ours:?} {tops:?}");
+                            continue;
+                        }
+                        assert!(
+                            tops.iter().any(|(page, top)| our_page as f64 == *page && (y - top).abs() < 12.0),
+                            "{name} {file}:{line}: {ours:?} {tops:?}"
+                        );
+                        let (x, y) = (x + width.min(20.0) / 2.0, y + height / 2.0);
+                        let told = synctex(&dir, &["edit", "-o", &format!("{our_page}:{x}:{y}:build/a.pdf")]);
+                        let spot = source_at(&gz, our_page, x, y).unwrap().expect("a source");
+                        assert!(names(&spot.file, &spot.root, &real), "{name} {file}:{line}: {spot:?}");
+                        if text.lines().nth(line as usize - 1).unwrap().starts_with(|c: char| c.is_alphabetic()) {
+                            assert!(spot.line.abs_diff(line) <= 1, "{name} {file}:{line}: {spot:?}");
+                        }
+                        // For LuaLaTeX it can name article.cls or the file around this one.
+                        if told[0]["Input"].ends_with(file) {
+                            let theirs = number(&told[0], "Line");
+                            assert!(
+                                (theirs - spot.line as f64).abs() <= 1.0,
+                                "{name} {file}:{line}: {spot:?} {told:?}"
+                            );
+                        }
+                        compared += 1;
+                    }
+                }
+                assert!(compared >= 10, "{name}: only {compared}");
+            });
+        }
+    });
+}
+
+#[test]
+#[ignore = "needs TeX"]
+fn a_long_document_is_read_in_time() {
+    let dir = folder("long");
+    let mut text = String::from("\\documentclass{article}\n\\begin{document}\n");
+    for n in 0..3000 {
+        text += &format!(
+            "Paragraph {n} with some text and math $a_{{{n}}}^2+b^2=c^2$ and more words to fill the line so that it breaks at least once or twice here.\n\n"
+        );
+    }
+    std::fs::write(dir.join("a.tex"), text + "\\end{document}\n").unwrap();
+    assert!(compile(&dir).0);
+    let gz = std::fs::read(dir.join("a.synctex.gz")).unwrap();
+    let mut fastest = f64::MAX;
+    // The best of three: another program can slow down any one of them.
+    for _ in 0..3 {
+        let start = std::time::Instant::now();
+        let area = area_of(&gz, &slashes(&dir.join("a.tex")), 6001).unwrap().unwrap();
+        let there = start.elapsed().as_secs_f64();
+        let spot = source_at(&gz, area.page, area.x + 5.0, area.y + 5.0).unwrap().unwrap();
+        let back = start.elapsed().as_secs_f64() - there;
+        assert!((6000..=6002).contains(&spot.line) && area.page > 100, "{spot:?} {area:?}");
+        println!("page {}: {there:.2} s there, {back:.2} s back", area.page);
+        fastest = fastest.min(there.max(back));
+    }
+    // The plugin is optimized; OpenIDEA stops a call after five seconds.
+    let limit = if cfg!(debug_assertions) { 4.0 } else { 1.0 };
+    assert!(fastest < limit, "{fastest} s");
 }

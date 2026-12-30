@@ -5,6 +5,7 @@ mod kept;
 pub mod latexmk;
 pub mod pdf;
 pub mod report;
+pub mod synctex;
 pub mod target;
 
 use jobs::{Ask, Jobs};
