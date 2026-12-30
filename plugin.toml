@@ -9,9 +9,20 @@ categories = ["languages", "tools"]
 icon = "icon.svg"
 engines.openidea = "^1.26"
 wasm = "dist/plugin.wasm"
+activation = ["on-language:bibtex"]
 
 [capabilities]
 required = ["process:latexmk", "project.read", "events", "storage"]
+optional = ["process:texlab", "net:arxiv.org", "editor.read", "editor.write"]
+
+[capabilities.reasons]
+"process:texlab" = "OpenIDEA starts TexLab for .bib files: completion, renaming, formatting and warnings."
+"net:arxiv.org" = "Gets the reference of a paper when you use LaTeX: Add arXiv Reference. Only the paper's number is sent."
+"editor.read" = "Looks whether a paper is already in the open .bib file, and whether its document is open."
+"editor.write" = "Adds the paper you asked for to the open .bib file."
+
+[[contributes.languages]]
+path = "languages/bibtex.toml"
 
 [[contributes.customEditors]]
 id = "preview"

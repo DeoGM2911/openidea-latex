@@ -1,5 +1,6 @@
 //! LaTeX Live Preview: compiles with the installed `latexmk` and shows the PDF beside the source.
 
+pub mod bib;
 pub mod find;
 pub mod jobs;
 mod kept;
@@ -13,6 +14,7 @@ pub mod words;
 use jobs::{Ask, Jobs};
 use latexmk::{Engine, Problem};
 use openidea_plugin::host::{self, Child, Command, Task};
+use openidea_plugin::syntax::{Fold, Symbol, SyntaxProvider, Token};
 use openidea_plugin::views::{View, ViewEvent, Viewport, Views};
 use openidea_plugin::{
     Context, Diagnostic, Error, Event, EventKind, Invocation, LogLevel, NotificationLevel, Plugin, Position,
@@ -318,7 +320,21 @@ impl Views for Main {
     }
 }
 
-register_plugin!(Main, views);
+impl SyntaxProvider for Main {
+    fn highlights(&mut self, _language: &str, text: &str) -> Vec<Token> {
+        bib::highlights(text)
+    }
+
+    fn outline(&mut self, _language: &str, text: &str) -> Vec<Symbol> {
+        bib::outline(text)
+    }
+
+    fn folding(&mut self, _language: &str, text: &str) -> Vec<Fold> {
+        bib::folding(text)
+    }
+}
+
+register_plugin!(Main, views, syntax);
 
 impl Main {
     /// Compiles now, or once more after the running compile. An error says why it could not start.

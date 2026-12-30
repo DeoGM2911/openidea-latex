@@ -1,0 +1,13 @@
+id = "bibtex"
+name = "BibTeX"
+extensions = ["bib"]
+line-comment = "%"
+indent = { tab-size = 2, insert-spaces = true }
+
+# The same name and root markers as in OpenIDEA's own LaTeX, so that both languages share one TexLab: only then does
+# it know which entries a document cites.
+[[language-servers]]
+name = "texlab"
+command = "texlab"
+root-markers = [".latexmkrc", "latexmkrc", ".texlabroot", "texlabroot", "Tectonic.toml"]
+install-hint = "cargo install --locked texlab (or brew install texlab)"
