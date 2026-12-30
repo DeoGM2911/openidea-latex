@@ -19,6 +19,8 @@ An [OpenIDEA](https://github.com/l0ng-ai/openidea) plugin that compiles LaTeX an
 
 Completion and navigation come from TexLab, which OpenIDEA already supports.
 
+What is new in each version is in [CHANGELOG.md](CHANGELOG.md).
+
 ## Requirements
 
 OpenIDEA 0.1.63 or later, and TeX Live or MiKTeX with `latexmk` on your `PATH`.
