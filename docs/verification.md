@@ -1,3 +1,18 @@
+# Verification of 0.4.0
+
+2026-12-30, Windows 11, TeX Live 2024, TexLab 5.26.0, KaTeX 0.19.1. Not tried in OpenIDEA yet.
+
+- **Automated:** 248 Rust tests, 14 runs with real TeX, 1 with the installed TexLab, 1 that asks arXiv, 65 page tests, and
+  116 checks of the pages in Edge (`npm run check`). The Edge checks fail when much else runs at the same time.
+- **Formulas:** 46 cards, as the plugin writes them, are drawn with KaTeX and OpenIDEA's options and compared with the text
+  they should show. In a trial with 118 documentation files from TeX Live, 4,023 of 4,636 formulas were drawn; most of the
+  others need special packages, above all `nicematrix` and `physics`. `\mbox`, 15 of them, was added after that.
+- **Speed**, in WebAssembly under Node: finding a formula in a 1 MB file takes 1 ms, reading the commands of a document with
+  100 files 20 to 45 ms without the time to open them, and one lookup for following in 1 MB of link data (3,000
+  paragraphs) 0.1 s. Not measured inside OpenIDEA.
+- **Not checked:** the hover card and the cursor's events inside OpenIDEA, following in link data of more than 1 MB, and
+  macOS and Linux.
+
 # Verification of 0.3.0
 
 2026-12-29, Windows 11, TeX Live 2024, TexLab 5.26.0.
