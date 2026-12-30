@@ -396,8 +396,9 @@ impl SyntaxProvider for Main {
 
 impl HoverProvider for Main {
     fn hover(&mut self, doc: &hover::Document, at: Position) -> Option<Hover> {
-        let formula = math::formula_at(&doc.text, text::offset(&doc.text, at)?)?;
-        let card = math::card(&doc.text, &formula, &self.commands_of(&doc.path))?;
+        let commands = self.commands_of(&doc.path);
+        let formula = math::formula_at(&doc.text, text::offset(&doc.text, at)?, &commands)?;
+        let card = math::card(&formula, &commands)?;
         let [start, end] = [formula.range.start, formula.range.end].map(|at| text::position(&doc.text, at));
         Some(Hover::new(card).range(Range::new(start, end)))
     }

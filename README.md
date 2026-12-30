@@ -10,7 +10,7 @@ An [OpenIDEA](https://github.com/l0ng-ai/openidea) plugin that compiles LaTeX an
 - **Follow the cursor**, with the last button above the preview: the PDF goes to the line where your cursor rests. The page
   only moves when that line is out of view.
 - **See a formula drawn:** rest the mouse on it in the source, or press `F1` in it. It includes unsaved changes and the
-  commands your document defines.
+  commands your document defines, also shortcuts for environments, such as `\be … \ee`.
 - **Search** the PDF with `Ctrl+F`, open its **outline**, and turn its **pages dark**, all from the buttons above it. The
   search ignores accents: `luan` finds "luận". The outline needs the `hyperref` package in your document.
 - **Word count** above the preview, or with **LaTeX: Count Words**: text, headings, and captions with footnotes, in all
@@ -110,7 +110,7 @@ your computer's address, as with any request. It never turns on TeX's shell esca
   tables, code listings and the bibliography.
 - Formulas are drawn by KaTeX, which OpenIDEA contains, not by LaTeX. Commands of special packages, such as `physics` or
   `nicematrix`, appear in red. Equation numbers are left out, and references show the label's name. Your own commands are
-  read from saved files. Shortcuts for environments, such as `\be … \ee`, and formulas over 8 KB are not drawn.
+  read from saved files. Formulas over 8 KB are not drawn.
 - Following stays still while the document compiles, and where a line has nothing in the PDF.
 - Dark pages reverse the lightness of photos as well.
 - Helper files (`.aux`, `.log`, …) stay beside the source. **LaTeX: Clean Helper Files** removes them.

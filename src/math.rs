@@ -1,11 +1,11 @@
 //! Finds the formula at a place in LaTeX source.
 
-use crate::commands::{Commands, adapted};
+use crate::commands::{Commands, Opening, adapted, definition_end};
 use crate::target::code;
 use std::ops::Range;
 
 /// Longer formulas are not drawn.
-const MOST_BYTES: usize = 8 << 10;
+pub const MOST_BYTES: usize = 8 << 10;
 /// OpenIDEA takes up to 64 KiB.
 const MOST_CARD_BYTES: usize = 60 << 10;
 
@@ -30,8 +30,8 @@ const VERBATIM: [&str; 9] =
 pub struct Formula {
     /// With its delimiters.
     pub range: Range<usize>,
-    /// Without them.
-    pub body: Range<usize>,
+    /// Without them, and with the user's own commands for them replaced.
+    pub body: String,
     pub kind: Kind,
 }
 
@@ -43,8 +43,9 @@ pub enum Kind {
     Environment(&'static str),
 }
 
-/// The formula around the byte offset `at`. A formula can't contain an empty line, so only one paragraph is read.
-pub fn formula_at(text: &str, at: usize) -> Option<Formula> {
+/// The formula around the byte offset `at`, also when it begins or ends with one of the user's own `commands`. A formula
+/// can't contain an empty line, so only one paragraph is read.
+pub fn formula_at(text: &str, at: usize, commands: &Commands) -> Option<Formula> {
     let paragraph = paragraph(text, at.min(text.len()))?;
     let (mut pos, end) = (paragraph.start, paragraph.end);
     if let Some(after) = verbatim_end(text, pos) {
@@ -52,42 +53,82 @@ pub fn formula_at(text: &str, at: usize) -> Option<Formula> {
     }
     while pos <= at && pos < end {
         let rest = &text[pos..end];
-        let (open, close, kind) = match rest.as_bytes()[0] {
+        match rest.as_bytes()[0] {
             b'%' => {
                 pos = line_end(text, pos);
                 continue;
             }
-            b'$' if rest.starts_with("$$") => (2, "$$".to_owned(), Kind::Display),
-            b'$' => (1, "$".to_owned(), Kind::Inline),
-            b'\\' if rest.starts_with("\\(") => (2, "\\)".to_owned(), Kind::Inline),
-            b'\\' if rest.starts_with("\\[") => (2, "\\]".to_owned(), Kind::Display),
-            b'\\' => match math_environment(rest) {
-                Some((name, kind)) => ("\\begin{}".len() + name.len(), format!("\\end{{{name}}}"), kind),
-                None => {
-                    pos = after_command(text, pos);
-                    continue;
-                }
-            },
+            b'$' | b'\\' => {}
             _ => {
                 pos += rest.find(['%', '$', '\\']).unwrap_or(rest.len());
                 continue;
             }
+        }
+        // Definitions hold parts of formulas.
+        if let Some(after) = definition_end(text, pos) {
+            pos = after;
+            continue;
+        }
+        let (opening, next) = match opener(rest) {
+            Some((length, ..)) => {
+                (Some(Opening { tex: rest[..length].to_owned(), after: pos + length, end: None }), pos + length)
+            }
+            None => (commands.opening(text, pos).filter(|opening| opening.after <= end), after_command(text, pos)),
         };
-        let start = pos + open;
         // Without its partner it is no formula, but another one can follow.
-        let Some(stop) = closing(text, start..end, &close) else {
-            pos = start;
+        let Some((stop, body, kind)) = opening.and_then(|opening| finish(text, end, opening, commands)) else {
+            pos = next;
             continue;
         };
-        let range = pos..stop + close.len();
-        if at <= range.end {
-            let body = start..stop;
-            let is_empty = text[body.clone()].lines().all(|line| code(line).trim().is_empty());
-            return (at >= range.start && !is_empty).then_some(Formula { range, body, kind });
+        if at <= stop {
+            let is_empty = body.lines().all(|line| code(line).trim().is_empty());
+            return (!is_empty).then_some(Formula { range: pos..stop, body, kind });
         }
-        pos = range.end;
+        pos = stop;
     }
     None
+}
+
+/// Finds the end of the formula that `opening` begins. Returns the offset after it, its inside and its kind.
+fn finish(text: &str, end: usize, opening: Opening, commands: &Commands) -> Option<(usize, String, Kind)> {
+    let tex = opening.tex.trim_start();
+    let (length, close, kind) = opener(tex)?;
+    let closed = |tex: &str| {
+        let stop = closing(tex, length..tex.len(), &close, |_| false)?;
+        Some((tex[length..stop].to_owned(), stop + close.len()))
+    };
+    if let Some((literal, last)) = opening.end {
+        let stop = closing(text, opening.after..end, &literal, |_| false)?;
+        let (body, _) = closed(&format!("{tex}{}{last}", &text[opening.after..stop]))?;
+        return Some((stop + literal.len(), body, kind));
+    }
+    // A command can hold a whole formula. With other text beside it, it is not only that.
+    if let Some((body, after)) = closed(tex) {
+        let more = tex[after..].trim_start();
+        return (more.is_empty() || more.starts_with('\\')).then_some((opening.after, body, kind));
+    }
+    // A command that ends a short formula would mostly be one inside this one, such as `\newcommand{\eps}{$\varepsilon$}`.
+    let ends = |rest: &str| close != "$" && commands.closing(rest, &close).is_some();
+    let stop = closing(text, opening.after..end, &close, ends)?;
+    let (name, last) = commands.closing(&text[stop..], &close).unwrap_or((&close, &close));
+    let (body, _) = closed(&format!("{tex}{}{last}", &text[opening.after..stop]))?;
+    Some((stop + name.len(), body, kind))
+}
+
+/// What `rest` begins, if that is a formula: the length of its start, its end, and its kind.
+fn opener(rest: &str) -> Option<(usize, String, Kind)> {
+    for (open, close, kind) in [
+        ("$$", "$$", Kind::Display),
+        ("$", "$", Kind::Inline),
+        ("\\(", "\\)", Kind::Inline),
+        ("\\[", "\\]", Kind::Display),
+    ] {
+        if rest.starts_with(open) {
+            return Some((open.len(), close.to_owned(), kind));
+        }
+    }
+    let name = rest.strip_prefix("\\begin{")?.split_once('}')?.0;
+    Some(("\\begin{}".len() + name.len(), format!("\\end{{{name}}}"), math_environment(name)?))
 }
 
 /// The lines around `at` up to the nearest empty ones; none when it is on one.
@@ -150,11 +191,10 @@ fn verbatim_name(rest: &str) -> Option<&str> {
     rest[name.len()..].starts_with('}').then_some(name)
 }
 
-/// The math environment that `rest` begins, by its own name.
-fn math_environment(rest: &str) -> Option<(&str, Kind)> {
-    let name = rest.strip_prefix("\\begin{")?.split('}').next()?;
+/// The kind of the environment `name`, if it is math.
+pub fn math_environment(name: &str) -> Option<Kind> {
     let plain = name.strip_suffix('*').unwrap_or(name);
-    ENVIRONMENTS.iter().find(|(known, _)| *known == plain).map(|(_, kind)| (name, *kind))
+    ENVIRONMENTS.iter().find(|(known, _)| *known == plain).map(|(_, kind)| *kind)
 }
 
 /// The offset after the command at `at`, and after its argument when that is not read as LaTeX.
@@ -191,8 +231,8 @@ pub fn after_command(text: &str, at: usize) -> usize {
     end
 }
 
-/// Where `close` ends the math that starts at `range.start`.
-fn closing(text: &str, range: Range<usize>, close: &str) -> Option<usize> {
+/// Where `close`, or something else that `ends` it, ends the math that starts at `range.start`.
+fn closing(text: &str, range: Range<usize>, close: &str, ends: impl Fn(&str) -> bool) -> Option<usize> {
     let mut end = range.end.min(range.start + MOST_BYTES + close.len());
     while !text.is_char_boundary(end) {
         end -= 1;
@@ -201,7 +241,8 @@ fn closing(text: &str, range: Range<usize>, close: &str) -> Option<usize> {
     let find = |in_braces: bool| {
         let (mut pos, mut depth) = (range.start, 0_usize);
         while pos < end {
-            if (depth == 0 || in_braces) && text[pos..end].starts_with(close) {
+            let rest = &text[pos..end];
+            if (depth == 0 || in_braces) && (rest.starts_with(close) || rest.starts_with('\\') && ends(rest)) {
                 return Some(pos);
             }
             match text.as_bytes()[pos] {
@@ -249,8 +290,8 @@ fn group_end(text: &str, at: usize, comments: bool) -> Option<usize> {
 }
 
 /// The formula as Markdown that OpenIDEA draws, with the commands of its document.
-pub fn card(text: &str, formula: &Formula, commands: &Commands) -> Option<String> {
-    let body = adapted(&text[formula.body.clone()]);
+pub fn card(formula: &Formula, commands: &Commands) -> Option<String> {
+    let body = adapted(&formula.body);
     let drawn = match formula.kind {
         Kind::Inline => format!("\\textstyle {}", body.trim()),
         Kind::Display => body.trim().to_owned(),
@@ -305,6 +346,10 @@ mod tests {
     use super::*;
     use crate::target::Files;
 
+    fn formula_at(text: &str, at: usize) -> Option<Formula> {
+        super::formula_at(text, at, &Commands::default())
+    }
+
     struct One<'a>(&'a str);
 
     impl Files for One<'_> {
@@ -320,14 +365,14 @@ mod tests {
     /// The card of the only formula in `text`, in a document that says `preamble`.
     fn card_of(preamble: &str, text: &str) -> String {
         let commands = crate::commands::read("/p/a.tex", &One(preamble));
-        card(text, &formula_at(text, text.len() - 1).unwrap(), &commands).unwrap_or_default()
+        card(&super::formula_at(text, text.len() - 1, &commands).unwrap(), &commands).unwrap_or_default()
     }
 
     /// The body of the formula at `‸`, which is taken out of `marked`.
     fn body(marked: &str) -> Option<String> {
         let at = marked.find('‸').expect("a cursor");
         let text = marked.replacen('‸', "", 1);
-        formula_at(&text, at).map(|formula| text[formula.body].to_owned())
+        formula_at(&text, at).map(|formula| formula.body)
     }
 
     #[test]
@@ -358,13 +403,13 @@ mod tests {
             let text = format!("Say {open}a+b{close} now, {open}c{close}.");
             let start = 4;
             let end = start + open.len() + 3 + close.len();
-            let wanted = Formula { range: start..end, body: start + open.len()..end - close.len(), kind };
+            let wanted = Formula { range: start..end, body: "a+b".to_owned(), kind };
             for at in start..=end {
                 assert_eq!(formula_at(&text, at).as_ref(), Some(&wanted), "{at} in {text}");
             }
             assert_eq!(formula_at(&text, start - 1), None, "{text}");
             assert_eq!(formula_at(&text, end + 1), None, "{text}");
-            assert_eq!(text[formula_at(&text, text.len() - 1).unwrap().body], *"c", "{text}");
+            assert_eq!(formula_at(&text, text.len() - 1).unwrap().body, "c", "{text}");
         }
     }
 
@@ -491,6 +536,121 @@ mod tests {
         assert_eq!(card_of("", "$$\\text{```` a}$$"), "`````math\n\\text{```` a}\n`````");
     }
 
+    /// The card at `‸` in `marked`, in a document that says `preamble`, without its fence.
+    fn at_cursor(preamble: &str, marked: &str) -> Option<String> {
+        let commands = crate::commands::read("/p/a.tex", &One(preamble));
+        let text = marked.replacen('‸', "", 1);
+        let card = card(&super::formula_at(&text, marked.find('‸').unwrap(), &commands)?, &commands)?;
+        Some(card.strip_prefix("```math\n")?.strip_suffix("\n```")?.to_owned())
+    }
+
+    #[test]
+    fn pairs_of_commands_are_environments() {
+        let drawn = Some(r"\begin{equation*} a=b \end{equation*}".to_owned());
+        for preamble in [
+            r"\newcommand{\be}{\begin{equation}}\newcommand{\ee}{\end{equation}}",
+            r"\def\be{\begin{equation}}\def\ee{\end{equation}}",
+            r"\let\be\equation \let\ee=\endequation",
+            r"\newcommand\ee{\end{equation}}\newcommand\beq{\begin{equation}}\newcommand\be{\beq}",
+        ] {
+            for marked in
+                [r"So \be a=‸b \ee and", r"So ‸\be a=b \ee and", r"So \be a=b \e‸e and", r"$x$ \be a=‸b \ee $y$"]
+            {
+                assert_eq!(at_cursor(preamble, marked), drawn, "{preamble} {marked}");
+            }
+            assert_eq!(at_cursor(preamble, r"So \be a=b \ee an‸d"), None, "{preamble}");
+            // One of the two can be written out.
+            assert_eq!(at_cursor(preamble, r"\be a=‸b \end{equation}"), drawn, "{preamble}");
+            assert_eq!(at_cursor(preamble, r"\begin{equation} a=‸b \ee"), drawn, "{preamble}");
+            assert_eq!(at_cursor(preamble, "\\be a=‸b\n\n\\ee"), None, "{preamble}");
+        }
+        let more = r"\newcommand{\bd}{\[}\newcommand{\ed}{\]}\def\bea{\begin{eqnarray}}\def\eea{\end{eqnarray}}
+            \newcommand{\bal}{\begin{equation}\begin{aligned}}\newcommand{\eal}{\end{aligned}\end{equation}}
+            \newcommand{\bel}[1]{\begin{equation}\label{#1}}\newcommand{\ee}{\end{equation}}";
+        for (marked, wanted) in [
+            (r"\bd a‸ \ed", r"a"),
+            (r"\bea a&=&‸b \eea", r"\begin{align*} a&=b \end{align*}"),
+            (r"\bal a&=‸b \eal", r"\begin{equation*}\begin{aligned} a&=b \end{aligned}\end{equation*}"),
+            (r"\bel{eq:a_1} a‸ \ee", "\\def\\label#1{}\n\\begin{equation*}\\label{eq:a_1} a \\end{equation*}"),
+        ] {
+            assert_eq!(at_cursor(more, marked).as_deref(), Some(wanted), "{marked}");
+        }
+    }
+
+    #[test]
+    fn the_users_own_environments() {
+        for (preamble, marked, wanted) in [
+            (
+                r"\newenvironment{eq}{\begin{equation}}{\end{equation}}",
+                r"\begin{eq}a‸\end{eq}",
+                r"\begin{equation*}a\end{equation*}",
+            ),
+            (
+                r"\newenvironment{eq*}{\align}{\endalign}",
+                r"\begin{eq*}a&=b‸\end{eq*}",
+                r"\begin{align*}a&=b\end{align*}",
+            ),
+            (
+                r"\renewenvironment{eq}[2][x]{\begin{equation}#1#2}{\end{equation}}",
+                r"\begin{eq}{y}a‸\end{eq}",
+                r"\begin{equation*}xya\end{equation*}",
+            ),
+        ] {
+            assert_eq!(at_cursor(preamble, marked).as_deref(), Some(wanted), "{preamble}");
+        }
+        assert_eq!(at_cursor(r"\newenvironment{eq}{\begin{center}}{\end{center}}", r"\begin{eq}a‸\end{eq}"), None);
+    }
+
+    #[test]
+    fn a_command_around_a_formula() {
+        for (preamble, marked, wanted) in [
+            (
+                r"\newcommand{\eqn}[1]{\begin{equation}#1\end{equation}}",
+                "\\eqn{a\n=‸b}",
+                "\\begin{equation*}a\n=b\\end{equation*}",
+            ),
+            (r"\newcommand{\eqn}[2][l]{\[#2_{#1}\]}", r"\eqn{a‸}", "a_{l}"),
+            (r"\newcommand{\eqn}[2][l]{\[#2_{#1}\]}", r"\eqn[m]{a‸}", "a_{m}"),
+            (
+                r"\def\be{\begin{gather}}\def\ee{\end{gather}}\newcommand{\g}[1]{\be#1\ee}",
+                r"\g{a‸}",
+                r"\begin{gather*}a\end{gather*}",
+            ),
+            (r"\newcommand{\eps}{$\varepsilon$}", r"an \ep‸s here", r"\textstyle \varepsilon"),
+        ] {
+            assert_eq!(at_cursor(preamble, marked).as_deref(), Some(wanted), "{preamble}");
+        }
+        // Inside a formula it is only a part, and with other text it is no formula.
+        let eps = r"\newcommand{\eps}{$\varepsilon$}\newcommand{\co}{CO$_2$}\newcommand{\ah}{$\alpha$-helix}";
+        assert_eq!(
+            at_cursor(eps, r"$a \mbox{\eps} ‸b$").unwrap().lines().last().unwrap(),
+            r"\textstyle a \mbox{\eps} b"
+        );
+        assert_eq!(at_cursor(eps, r"\c‸o"), None);
+        assert_eq!(at_cursor(eps, r"\a‸h"), None);
+    }
+
+    #[test]
+    fn definitions_are_no_formulas() {
+        let preamble = "\\newcommand{\\be}{\\begin{equation}}\n\\newcommand{\\ee}{\\end{equation}}\n";
+        for at in 0..preamble.len() {
+            let marked = format!("{}‸{}", &preamble[..at], &preamble[at..]);
+            assert_eq!(at_cursor(preamble, &marked), None, "{marked}");
+        }
+        assert_eq!(at_cursor("", r"\newcommand{\x}{y} $‸a$").as_deref(), Some(r"\textstyle a"));
+    }
+
+    #[test]
+    fn shortcuts_that_never_end_are_left_alone() {
+        let preamble = r"\def\a{\b\[}\def\b{\a}\def\c{\c}\def\d{\[\e\e\e\e}\def\e{\f\f\f\f}\def\f{\g\g\g\g}\def\g{\h\h\h\h}\def\h{\i\i\i\i}
+            \def\i{\j\j\j\j}\def\j{\k\k\k\k}\def\k{\l\l\l\l}\def\l{\m\m\m\m}\def\m{\[\[\[\[}\newcommand{\be}[1]{\[#1}";
+        for text in [r"\a x‸ \]", r"\c‸", r"\d ‸x \]", r"\be", r"\be‸{", r"\be{x‸}"] {
+            let marked = if text.contains('‸') { text.to_owned() } else { format!("{text}‸") };
+            at_cursor(preamble, &marked);
+        }
+        assert_eq!(at_cursor(preamble, r"\be{x‸}"), None);
+    }
+
     #[test]
     fn eqnarray_becomes_align() {
         for (body, wanted) in [
@@ -524,9 +684,15 @@ mod tests {
     fn every_place_in_every_prefix_is_safe() {
         let sample = "é $a$ \\verb|x| \\url{b%} % c\n\n\\begin{align*}[t] \\text{$ế$}\\\\[2pt]\\end{align*}\r\n\\[x\\] \
                       \\begin{verbatim}$\n\n\\end{verbatim} \\(y\\) \\lstinline[a]{b} $$z$$ \\";
-        for (end, _) in sample.char_indices().chain([(sample.len(), ' ')]) {
-            for at in 0..=end + 1 {
-                formula_at(&sample[..end], at);
+        let own = r"\be[é]{ế}a\ee \begin{eq}[é]{b}\end{eq} \eqn{ế} \newcommand{\x}[1]{é} \be x \end{equation}";
+        let preamble = r"\newcommand{\be}[2][ế]{\begin{equation}#1#2}\def\ee{\end{equation}}
+            \newenvironment{eq}[2][é]{\[#2}{\]}\newcommand{\eqn}[1]{$#1$}";
+        let commands = crate::commands::read("/p/a.tex", &One(preamble));
+        for text in [sample, own] {
+            for (end, _) in text.char_indices().chain([(text.len(), ' ')]) {
+                for at in 0..=end + 1 {
+                    super::formula_at(&text[..end], at, &commands);
+                }
             }
         }
     }

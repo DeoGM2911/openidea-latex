@@ -68,6 +68,11 @@ lookup of **Show in PDF** exists. Asking on a timer would cost work all the time
 - No card for comments, `\verb`, `verbatim` and `lstlisting`, for an empty formula, and for a `$` without its partner in
   the same paragraph. Formulas over 8 KB have none either *(call)*.
 
+**Shortcuts**, added on 2026-12-30 at the user's request: a formula can also begin and end with the user's own commands
+(`\be … \ee`, by `\newcommand`, `\def` or `\let`), stand in an environment made with `\newenvironment`, or be the argument
+of a command such as `\eqn{…}`. Only what the document defines counts, and only once the definition is saved. Definitions
+themselves have no card.
+
 There is no setting to turn the card off *(call)*: it appears only where the mouse rests.
 
 ## How it works

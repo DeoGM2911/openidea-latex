@@ -17,12 +17,18 @@ const PREAMBLE: &str = r"
 \DeclarePairedDelimiter{\abs}{\lvert}{\rvert}
 \def\pair<#1,#2>{\langle#1,#2\rangle}
 \newcommand{\eps}{\ensuremath{\varepsilon}\xspace}
+\newcommand{\be}{\begin{equation}}
+\newcommand{\ee}{\end{equation}}
+\newenvironment{eq}[1]{\begin{equation}\label{#1}}{\end{equation}}
+\newcommand{\alignedeq}[1]{\begin{align}#1\end{align}}
+\newcommand{\bmat}{\begin{bmatrix}}
+\newcommand{\emat}{\end{bmatrix}}
 \newcommand{\loop}{\loop}
 \newcommand{\grow}{\grow\grow}
 ";
 
 /// Each formula, and the text it is drawn as; none when it has to be shown as an error.
-const FORMULAS: [(&str, Option<&str>); 46] = [
+const FORMULAS: [(&str, Option<&str>); 50] = [
     (r"$a+b$", Some("a+b")),
     (r"\(a\)", Some("a")),
     (r"$$a$$", Some("a")),
@@ -64,6 +70,10 @@ const FORMULAS: [(&str, Option<&str>); 46] = [
     (r"$\bm{x}\boldsymbol{y}\mathcal{L}$", Some("xyL")),
     (r"$x_{\mbox{e-p}}\mbox{ if $x$}$", Some("xe-pifx")),
     (r"$\sqrt[\leftroot{-2}\uproot{2}n]{k}$", Some("nk")),
+    (r"\be a=b \label{x} \ee", Some("a=b")),
+    (r"\begin{eq}{eq:x_1}a=b\end{eq}", Some("a=b")),
+    (r"\alignedeq{a&=b\\c&=d}", Some("ac=b=d")),
+    (r"\be\bmat a & b \emat\ee", Some("[ab]")),
     (r"$\unknown{x}$", None),
     (r"$\frac{a$", None),
     (r"$\loop$", None),
@@ -87,7 +97,7 @@ impl Files for Document {
 fn main() {
     let commands = commands::read("/p/a.tex", &Document);
     for (source, drawn) in FORMULAS {
-        let formula = formula_at(source, 1).expect(source);
-        println!("{}", json!({"source": source, "drawn": drawn, "card": card(source, &formula, &commands)}));
+        let formula = formula_at(source, 1, &commands).expect(source);
+        println!("{}", json!({"source": source, "drawn": drawn, "card": card(&formula, &commands)}));
     }
 }

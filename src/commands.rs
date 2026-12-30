@@ -1,6 +1,6 @@
 //! Reads the commands a document defines, and writes the ones a formula needs for KaTeX, which draws it.
 
-use crate::math::{after_command, line_end, skip_group};
+use crate::math::{MOST_BYTES, after_command, line_end, math_environment, skip_group};
 use crate::target::{Files, code, folder, join, same, with_tex};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -32,13 +32,38 @@ pub struct Commands {
     definitions: Vec<(String, String)>,
     /// The last definition of each name.
     last: BTreeMap<String, usize>,
+    /// The commands that can begin or end a formula, such as `\be` for `\begin{equation}`.
+    shortcuts: BTreeMap<String, Meaning>,
+    /// The user's own environments: what they begin with and end with.
+    environments: BTreeMap<String, (Meaning, String)>,
+}
+
+/// What a command stands for.
+#[derive(Clone, Debug)]
+struct Meaning {
+    /// How many arguments it takes.
+    count: usize,
+    /// The first of them, when it can be left out.
+    default: Option<String>,
+    body: String,
+}
+
+/// A command or environment that can begin a formula.
+pub struct Opening {
+    /// What it stands for, with its arguments.
+    pub tex: String,
+    /// The offset after it and its arguments.
+    pub after: usize,
+    /// The text that ends it, and what that stands for. None for a command.
+    pub end: Option<(String, String)>,
 }
 
 /// The commands of the document `main`, from its files and from the packages and classes beside it.
 pub fn read(main: &str, files: &impl Files) -> Commands {
-    let mut reader = Reader { dir: folder(main), files, seen: Vec::new(), commands: Commands::default() };
+    let mut reader =
+        Reader { dir: folder(main), files, seen: Vec::new(), commands: Commands::default(), macros: BTreeMap::new() };
     reader.file(main.to_owned());
-    reader.commands
+    reader.finish()
 }
 
 impl Commands {
@@ -60,6 +85,34 @@ impl Commands {
         let missing = missing.into_iter().map(|index| MISSING[index]);
         let missing = missing.map(|(name, parameters, body)| format!("\\def{name}{parameters}{{{body}}}"));
         missing.chain(own.into_iter().map(|index| self.definitions[index].1.clone())).collect()
+    }
+
+    /// The user's own command or environment at `at`, if it can begin a formula.
+    pub fn opening(&self, text: &str, at: usize) -> Option<Opening> {
+        let name = name_at(text, at);
+        let mut arguments = Arguments { text, pos: at + name.len() };
+        let (meaning, end) = if name == "\\begin" {
+            let name = arguments.group()?;
+            let (begin, end) = self.environments.get(name)?;
+            (begin, Some((format!("\\end{{{name}}}"), end.clone())))
+        } else {
+            (self.shortcuts.get(name)?, None)
+        };
+        let mut values = Vec::new();
+        if let Some(default) = meaning.default.as_deref().filter(|_| meaning.count > 0) {
+            values.push(arguments.optional().unwrap_or(default));
+        }
+        while values.len() < meaning.count {
+            values.push(arguments.value()?);
+        }
+        Some(Opening { tex: substituted(&meaning.body, &values), after: arguments.pos, end })
+    }
+
+    /// The user's own command that `text` begins with and what it stands for, if that has `close` in it.
+    pub fn closing<'a>(&'a self, text: &'a str, close: &str) -> Option<(&'a str, &'a str)> {
+        let name = if text.starts_with('\\') { name_at(text, 0) } else { return None };
+        let meaning = self.shortcuts.get(name).filter(|meaning| meaning.count == 0 && meaning.body.contains(close))?;
+        Some((name, &meaning.body))
     }
 
     fn define(&mut self, name: &str, definition: String) {
@@ -128,6 +181,8 @@ struct Reader<'a, F> {
     files: &'a F,
     seen: Vec<String>,
     commands: Commands,
+    /// What each command stands for now.
+    macros: BTreeMap<String, Meaning>,
 }
 
 impl<F: Files> Reader<'_, F> {
@@ -149,86 +204,232 @@ impl<F: Files> Reader<'_, F> {
         }
     }
 
-    /// Reads the command at `at` when it defines something or names a file. Returns the offset after it.
+    /// Reads the command at `at` when it defines something or names files. Returns the offset after it.
     fn command(&mut self, text: &str, at: usize) -> Option<usize> {
-        let command = name_at(text, at);
-        let mut arguments = Arguments { text, pos: at + command.len() };
-        match command {
-            "\\input" | "\\include" | "\\subfile" => {
-                let path = join(self.dir, arguments.file()?);
-                if path.ends_with(".sty") {
-                    self.file(path);
-                } else {
-                    self.file(with_tex(&path));
+        let (statement, end) = statement(text, at)?;
+        match statement {
+            Statement::Files(names) => {
+                for name in names {
+                    self.file(join(self.dir, &name));
                 }
             }
-            "\\usepackage" | "\\RequirePackage" | "\\documentclass" | "\\LoadClass" => {
-                arguments.optional();
-                let extension = if command.ends_with("ackage") { "sty" } else { "cls" };
-                for name in arguments.group()?.split(',') {
-                    self.file(join(self.dir, &format!("{}.{extension}", name.trim())));
-                }
-            }
-            "\\newcommand" | "\\renewcommand" | "\\providecommand" | "\\DeclareRobustCommand" => {
-                arguments.star();
-                let name = arguments.name()?;
-                let count = arguments.optional().map_or(Some(0), |count| count.trim().parse().ok())?;
-                let default = arguments.optional();
-                let body = adapted(arguments.value()?);
-                if command != "\\providecommand" || !self.commands.last.contains_key(name) {
-                    self.commands.define(name, with_arguments(name, count, default, &body)?);
-                }
-            }
-            "\\def" | "\\gdef" | "\\edef" | "\\xdef" => {
-                let name = arguments.name()?;
-                let open = arguments.pos + text[arguments.pos..].find(['{', '}'])?;
-                let parameters = uncommented(&text[arguments.pos..open]);
-                arguments.pos = open;
-                let body = adapted(arguments.group()?);
-                self.commands.define(name, format!("\\def{name}{}{{{body}}}", parameters.trim()));
-            }
-            "\\let" => {
-                let name = arguments.name()?;
-                arguments.skip_space();
-                arguments.pos += usize::from(text[arguments.pos..].starts_with('='));
-                let meaning = arguments.value()?;
-                self.commands.define(name, format!("\\let{name}={meaning} "));
-            }
-            "\\DeclareMathOperator" => {
-                let star = if arguments.star() { "*" } else { "" };
-                let name = arguments.name()?;
-                let body = adapted(arguments.value()?);
-                self.commands.define(name, format!("\\def{name}{{\\operatorname{star}{{{body}}}}}"));
-            }
-            "\\DeclarePairedDelimiter" => {
-                let name = arguments.name().filter(|name| is_word(name))?;
-                let (left, right) = (arguments.value()?, arguments.value()?);
-                let definition = format!(
-                    "\\def{name}{{\\@ifnextchar*{{{name}@s}}{{\\@ifnextchar[{{{name}@b}}{{{name}@o}}}}}}\
-                     \\def{name}@s*#1{{\\left{left}#1\\right{right}}}\
-                     \\def{name}@b[#1]#2{{\\mathopen{{#1{left}}}#2\\mathclose{{#1{right}}}}}\
-                     \\def{name}@o#1{{{left}#1{right}}}"
-                );
+            Statement::Command { name, only_if_new, .. } if only_if_new && self.commands.last.contains_key(name) => {}
+            Statement::Command { name, definition, meaning, .. } => {
                 self.commands.define(name, definition);
+                // `\let` takes the meaning that the other command has now.
+                let meaning = meaning.map(|meaning| self.macros.get(&meaning.body).cloned().unwrap_or(meaning));
+                match meaning {
+                    Some(meaning) => self.macros.insert(name.to_owned(), meaning),
+                    None => self.macros.remove(name),
+                };
             }
-            _ => return None,
+            Statement::Environment { name, begin, end } => {
+                self.commands.environments.insert(name.to_owned(), (begin, end));
+            }
         }
-        Some(arguments.pos)
+        Some(end)
+    }
+
+    /// Keeps the commands and environments that can begin or end a formula.
+    fn finish(mut self) -> Commands {
+        let mut unfolder = Unfolder { macros: &self.macros, known: BTreeMap::new() };
+        for (name, meaning) in &self.macros {
+            if let Some(body) = unfolder.tex(&meaning.body, 0).filter(|body| has_delimiter(body)) {
+                self.commands.shortcuts.insert(name.clone(), Meaning { body, ..meaning.clone() });
+            }
+        }
+        for (name, (begin, end)) in std::mem::take(&mut self.commands.environments) {
+            if let (Some(body), Some(end)) = (unfolder.tex(&begin.body, 0), unfolder.tex(&end, 0)) {
+                self.commands.environments.insert(name, (Meaning { body, ..begin }, end));
+            }
+        }
+        self.commands
     }
 }
 
+/// Replaces the commands that stand for the start or end of an environment or formula.
+struct Unfolder<'a> {
+    macros: &'a BTreeMap<String, Meaning>,
+    /// What each command stands for, if it is such a one. While that is looked for, it counts as none.
+    known: BTreeMap<String, Option<String>>,
+}
+
+impl Unfolder<'_> {
+    fn tex(&mut self, tex: &str, depth: usize) -> Option<String> {
+        const MOST_DEPTH: usize = 20;
+        let mut result = String::new();
+        let mut pos = 0;
+        while let Some(at) = tex[pos..].find('\\').map(|i| pos + i) {
+            let name = name_at(tex, at);
+            result.push_str(&tex[pos..at]);
+            result.push_str(self.command(name, depth).as_deref().unwrap_or(name));
+            pos = at + name.len();
+            if depth > MOST_DEPTH || result.len() > MOST_BYTES {
+                return None;
+            }
+        }
+        Some(result + &tex[pos..])
+    }
+
+    fn command(&mut self, name: &str, depth: usize) -> Option<String> {
+        if let Some(known) = self.known.get(name) {
+            return known.clone();
+        }
+        self.known.insert(name.to_owned(), None);
+        let environment = |name: &str| math_environment(name).map(|_| name.to_owned());
+        let tex = match self.macros.get(name) {
+            Some(meaning) if meaning.count == 0 => self.tex(&meaning.body, depth + 1).filter(|tex| has_delimiter(tex)),
+            Some(_) => None,
+            // LaTeX defines `\equation` and `\endequation` for the environment.
+            None => match name[1..].strip_prefix("end").and_then(environment) {
+                Some(name) => Some(format!("\\end{{{name}}}")),
+                None => environment(&name[1..]).map(|name| format!("\\begin{{{name}}}")),
+            },
+        };
+        self.known.insert(name.to_owned(), tex.clone());
+        tex
+    }
+}
+
+fn has_delimiter(tex: &str) -> bool {
+    tex.contains('$') || names(tex).any(|name| matches!(name, "\\begin" | "\\end" | "\\[" | "\\]" | "\\(" | "\\)"))
+}
+
+/// `body` with the `arguments` in place of `#1`, `#2`, …
+fn substituted(body: &str, arguments: &[&str]) -> String {
+    let mut result = String::with_capacity(body.len());
+    let mut chars = body.chars();
+    while let Some(c) = chars.next() {
+        let digit = chars.clone().next().and_then(|c| c.to_digit(10)).filter(|_| c == '#');
+        match digit.and_then(|digit| arguments.get((digit as usize).wrapping_sub(1))) {
+            Some(argument) => {
+                result.push_str(argument);
+                chars.next();
+            }
+            None => {
+                result.push(c);
+                if c == '\\' {
+                    result.extend(chars.next());
+                }
+            }
+        }
+    }
+    result
+}
+
+/// What one command in a file says.
+enum Statement<'a> {
+    /// Names files, as seen from the document's folder.
+    Files(Vec<String>),
+    Command {
+        name: &'a str,
+        /// For KaTeX.
+        definition: String,
+        /// None when it can't be the start or end of a formula.
+        meaning: Option<Meaning>,
+        only_if_new: bool,
+    },
+    Environment {
+        name: &'a str,
+        begin: Meaning,
+        end: String,
+    },
+}
+
+/// The offset after the definition at `at`, if there is one.
+pub fn definition_end(text: &str, at: usize) -> Option<usize> {
+    if text[at..].starts_with('\\') { statement(text, at).map(|(_, end)| end) } else { None }
+}
+
+/// Reads the command at `at` when it defines something or names files, and returns the offset after it.
+fn statement(text: &str, at: usize) -> Option<(Statement<'_>, usize)> {
+    let command = name_at(text, at);
+    let mut arguments = Arguments { text, pos: at + command.len() };
+    let mut only_if_new = false;
+    let (name, definition, meaning) = match command {
+        "\\input" | "\\include" | "\\subfile" => {
+            let name = arguments.file()?;
+            let name = if name.ends_with(".sty") { name.to_owned() } else { with_tex(name) };
+            return Some((Statement::Files(vec![name]), arguments.pos));
+        }
+        "\\usepackage" | "\\RequirePackage" | "\\documentclass" | "\\LoadClass" => {
+            arguments.optional();
+            let extension = if command.ends_with("ackage") { "sty" } else { "cls" };
+            let names = arguments.group()?.split(',').map(|name| format!("{}.{extension}", name.trim())).collect();
+            return Some((Statement::Files(names), arguments.pos));
+        }
+        "\\newenvironment" | "\\renewenvironment" => {
+            arguments.star();
+            let name = arguments.group()?.trim();
+            let begin = arguments.meaning()?;
+            let end = adapted(arguments.value()?);
+            return Some((Statement::Environment { name, begin, end }, arguments.pos));
+        }
+        "\\newcommand" | "\\renewcommand" | "\\providecommand" | "\\DeclareRobustCommand" => {
+            only_if_new = command == "\\providecommand";
+            arguments.star();
+            let name = arguments.name()?;
+            let meaning = arguments.meaning()?;
+            (name, with_arguments(name, &meaning)?, Some(meaning))
+        }
+        "\\def" | "\\gdef" | "\\edef" | "\\xdef" => {
+            let name = arguments.name()?;
+            let open = arguments.pos + text[arguments.pos..].find(['{', '}'])?;
+            let parameters = uncommented(&text[arguments.pos..open]);
+            let parameters = parameters.trim();
+            arguments.pos = open;
+            let body = adapted(arguments.group()?);
+            let definition = format!("\\def{name}{parameters}{{{body}}}");
+            let count = parameters.matches('#').count();
+            let is_plain = parameters == numbered(1, count);
+            (name, definition, is_plain.then_some(Meaning { count, default: None, body }))
+        }
+        "\\let" => {
+            let name = arguments.name()?;
+            arguments.skip_space();
+            arguments.pos += usize::from(text[arguments.pos..].starts_with('='));
+            let other = arguments.value()?;
+            let meaning = Meaning { count: 0, default: None, body: other.to_owned() };
+            (name, format!("\\let{name}={other} "), Some(meaning))
+        }
+        "\\DeclareMathOperator" => {
+            let star = if arguments.star() { "*" } else { "" };
+            let name = arguments.name()?;
+            let body = adapted(arguments.value()?);
+            (name, format!("\\def{name}{{\\operatorname{star}{{{body}}}}}"), None)
+        }
+        "\\DeclarePairedDelimiter" => {
+            let name = arguments.name().filter(|name| is_word(name))?;
+            let (left, right) = (arguments.value()?, arguments.value()?);
+            let definition = format!(
+                "\\def{name}{{\\@ifnextchar*{{{name}@s}}{{\\@ifnextchar[{{{name}@b}}{{{name}@o}}}}}}\
+                 \\def{name}@s*#1{{\\left{left}#1\\right{right}}}\
+                 \\def{name}@b[#1]#2{{\\mathopen{{#1{left}}}#2\\mathclose{{#1{right}}}}}\
+                 \\def{name}@o#1{{{left}#1{right}}}"
+            );
+            (name, definition, None)
+        }
+        _ => return None,
+    };
+    Some((Statement::Command { name, definition, meaning, only_if_new }, arguments.pos))
+}
+
+/// `#1#2…`, from the parameter `from` to the last of `count`.
+fn numbered(from: usize, count: usize) -> String {
+    (from..=count).map(|n| format!("#{n}")).collect()
+}
+
 /// `\newcommand` as `\def`, which also replaces what KaTeX has by the same name.
-fn with_arguments(name: &str, count: usize, default: Option<&str>, body: &str) -> Option<String> {
-    let parameters = |from: usize| (from..=count).map(|n| format!("#{n}")).collect::<String>();
+fn with_arguments(name: &str, meaning: &Meaning) -> Option<String> {
+    let Meaning { count, default, body } = meaning;
     match default {
-        _ if count > 9 => None,
-        Some(default) if count > 0 => is_word(name).then(|| {
+        Some(default) if *count > 0 => is_word(name).then(|| {
             format!(
                 "\\def{name}{{\\@ifnextchar[{{{name}@o}}{{{name}@o[{{{default}}}]}}}}\\def{name}@o[#1]{}{{{body}}}",
-                parameters(2)
+                numbered(2, *count)
             )
         }),
-        _ => Some(format!("\\def{name}{}{{{body}}}", parameters(1))),
+        _ => Some(format!("\\def{name}{}{{{body}}}", numbered(1, *count))),
     }
 }
 
@@ -288,6 +489,13 @@ impl<'a> Arguments<'a> {
         }
         self.pos = pos + 1;
         Some(&self.text[start..pos])
+    }
+
+    /// What a new command or environment stands for: its number of arguments, a default for the first, and its body.
+    fn meaning(&mut self) -> Option<Meaning> {
+        let count = self.optional().map_or(Some(0), |count| count.trim().parse().ok()).filter(|count| *count <= 9)?;
+        let default = self.optional().map(str::to_owned);
+        Some(Meaning { count, default, body: adapted(self.value()?) })
     }
 
     /// An argument: a group, a command or a character.

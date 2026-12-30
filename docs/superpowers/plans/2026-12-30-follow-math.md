@@ -31,7 +31,7 @@
 
 - `\let` is read too, though the spec does not list it: without it, `\let\epsilon\varepsilon` would be drawn as the wrong letter without a hint.
 - Formulas inside a line are drawn in text style, as LaTeX sets them.
-- `\be … \ee` shortcuts for environments give no card.
+- `\be … \ee` shortcuts for environments give no card. *Changed on 2026-12-30 at the user's request, see the spec.*
 
 ## Review Focus
 
