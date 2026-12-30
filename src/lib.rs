@@ -54,6 +54,7 @@ const LARGE_SYNC: usize = 1 << 20;
 const PLACES: &str = "out:";
 const CARET_KEY: &str = "caret";
 const DARK_KEY: &str = "dark";
+const FOLLOW_KEY: &str = "follow";
 const NO_LINK: &str = "This PDF has no link to its source. Compile it here first.";
 
 #[derive(Default)]
@@ -72,6 +73,8 @@ pub struct Main {
     caret: Option<Caret>,
     /// The file that had the cursor last.
     shown: String,
+    /// The last line that the PDF followed, or that a double-click in the PDF went to: its file, and its number from 0.
+    followed: Option<(String, u32)>,
     /// Counts the jumps to the PDF.
     reveals: u64,
     /// The words of each document, and the last save they include.
@@ -263,7 +266,11 @@ impl Plugin for Main {
         }
         if let (true, Some(caret)) = (rests, &self.caret) {
             // OpenIDEA waits only a moment for a card, so what it may need is read before.
+            let settled = caret.settled;
             self.commands_of(&caret.path.clone());
+            if settled {
+                self.follow();
+            }
         }
     }
 }
@@ -283,7 +290,7 @@ impl Views for Main {
                     Some(pdf) => pdf.to_owned(),
                     None => ctx.editor().ok_or("no PDF is open")?.path(),
                 };
-                if let Some(message) = open_source(ctx, &normalize(&pdf), &request)? {
+                if let Some(message) = open_source(ctx, &normalize(&pdf), &request, &mut self.followed)? {
                     tell(&message);
                 }
                 return Ok(());
@@ -296,8 +303,16 @@ impl Views for Main {
                 }
                 return stored;
             }
+            Some("follow") => {
+                let on = request["on"] == true;
+                let stored = host::storage::set(FOLLOW_KEY, if on { "true" } else { "false" });
+                post(&json!({"op": "follow", "on": on}));
+                self.followed = None;
+                self.follow();
+                return stored;
+            }
             Some("hello") => {
-                post_to(view, &json!({"op": "dark", "on": is_dark()}));
+                post_to(view, &json!({"op": "dark", "on": is_on(DARK_KEY)}));
                 return Ok(());
             }
             _ if view != VIEW => return Ok(()),
@@ -408,28 +423,41 @@ impl Main {
         if project.stat(&pdf).is_ok_and(|stat| stat.size > MOST_PDF_BYTES) {
             return Ok(Some("This PDF is too large for the side preview, so the place can't be shown.".into()));
         }
-        let area = read_sync(&project, &pdf).and_then(|sync| {
-            let _task = allow_time(&sync);
-            synctex::area_of(&sync, folder(&target), &open, caret.line + 1).map_err(sync_fault)
-        });
-        let area = match area {
+        let area = match place(&project, &target, &open, caret.line) {
             Ok(Some(area)) => area,
             Ok(None) => return Ok(Some("Nothing from this line is in the PDF.".into())),
             Err(message) => return Ok(Some(message.into())),
         };
         self.reveals += 1;
-        post(&json!({
-            "op": "reveal",
-            "id": self.reveals,
-            "target": target,
-            "page": area.page,
-            "x": area.x,
-            "y": area.y,
-            "width": area.width,
-            "height": area.height,
-        }));
+        let mut message = reveal(&target, &area);
+        message["id"] = self.reveals.into();
+        post(&message);
         host::schedule(&format!("{REVEAL}{}", self.reveals), ANSWER_MS)?;
         Ok(None)
+    }
+
+    /// Lets the preview show the cursor's line, if the user wants that. Where it can't, nothing is said.
+    fn follow(&mut self) {
+        let Some(caret) = self.caret.as_ref().filter(|_| is_on(FOLLOW_KEY)) else { return };
+        let (open, line) = (normalize(&caret.path), caret.line);
+        if self.followed.as_ref().is_some_and(|(file, last)| *last == line && same(file, &open)) {
+            return;
+        }
+        let Some(target) = self.document_of(&open) else { return };
+        // The PDF is about to change.
+        if self.jobs.is_active(&target) {
+            return;
+        }
+        self.followed = Some((open.clone(), line));
+        let Some(project) = host::project_of(&open) else { return };
+        if project.stat(&pdf_path(&target)).is_ok_and(|stat| stat.size > MOST_PDF_BYTES) {
+            return;
+        }
+        if let Ok(Some(area)) = place(&project, &target, &open, line) {
+            let mut message = reveal(&target, &area);
+            message["follow"] = true.into();
+            post(&message);
+        }
     }
 
     /// Counted once for each save of a file in the project.
@@ -663,10 +691,31 @@ impl Main {
             "problems": outcome.as_ref().map_or(&[][..], |outcome| &outcome.problems),
             "message": outcome.as_ref().and_then(|outcome| outcome.message.as_deref()),
             "view": view,
-            "dark": is_dark(),
+            "dark": is_on(DARK_KEY),
+            "follow": is_on(FOLLOW_KEY),
             "words": words,
         })
     }
+}
+
+/// Where a line, counted from 0, is in the PDF of `target`, or why that can't be found.
+fn place(project: &Project, target: &str, open: &str, line: u32) -> Result<Option<synctex::Area>, &'static str> {
+    let sync = read_sync(project, &pdf_path(target))?;
+    let _task = allow_time(&sync);
+    synctex::area_of(&sync, folder(target), open, line + 1).map_err(sync_fault)
+}
+
+/// Asks the previews of `target` to mark a place.
+fn reveal(target: &str, area: &synctex::Area) -> Value {
+    json!({
+        "op": "reveal",
+        "target": target,
+        "page": area.page,
+        "x": area.x,
+        "y": area.y,
+        "width": area.width,
+        "height": area.height,
+    })
 }
 
 /// The word that was double-clicked, in the printed text around it.
@@ -677,8 +726,14 @@ struct Word {
     end: usize,
 }
 
-/// Opens the source of the clicked point, or says why it can't. Where nothing is printed there is nothing to say.
-fn open_source(ctx: &Invocation, pdf: &str, click: &Value) -> Result<Option<String>, Error> {
+/// Opens the source of the clicked point, and notes the line in `went`, or says why it can't. Where nothing is printed
+/// there is nothing to say.
+fn open_source(
+    ctx: &Invocation,
+    pdf: &str,
+    click: &Value,
+    went: &mut Option<(String, u32)>,
+) -> Result<Option<String>, Error> {
     let project = ctx.project().ok_or("Open a project first.")?;
     let place = |key: &str| click[key].as_f64().ok_or_else(|| format!("the page sent no {key}"));
     let (page, x, y) = (place("page")? as u32, place("x")?, place("y")?);
@@ -695,11 +750,15 @@ fn open_source(ctx: &Invocation, pdf: &str, click: &Value) -> Result<Option<Stri
         let name = file_name(&spot.file);
         return Ok(Some(format!("This part comes from a file outside the project: {name}.")));
     };
+    // With unsaved changes, as the editor has it.
+    let source = project.read_file(&file).unwrap_or_default();
     let word = serde_json::from_value::<Word>(click["word"].clone()).ok().and_then(|word| {
-        // With unsaved changes, as the editor has it.
-        let source = project.read_file(&file).ok()?;
         find::find(&source, spot.line, &find::Click { text: &word.text, from: word.start, to: word.end })
     });
+    // The cursor comes to rest there, and the PDF should stay where the user clicked.
+    let last = u32::try_from(source.matches('\n').count()).unwrap_or(u32::MAX);
+    let line = word.as_ref().map_or(spot.line.saturating_sub(1), |word| word.start.line);
+    *went = Some((normalize(&file), line.min(last)));
     match word {
         Some(word) => host::open_editor(&file, Some(word))?,
         None => host::open_location(&file, spot.line.saturating_sub(1), 0)?,
@@ -794,8 +853,9 @@ fn seconds() -> u64 {
     now.map_or(0, |time| time.as_secs())
 }
 
-fn is_dark() -> bool {
-    host::storage::get(DARK_KEY).ok().flatten().as_deref() == Some("true")
+/// Whether the user turned on what is stored as `key`.
+fn is_on(key: &str) -> bool {
+    host::storage::get(key).ok().flatten().as_deref() == Some("true")
 }
 
 /// Answers the user where no command can.
@@ -2015,6 +2075,120 @@ mod tests {
 
     fn jump(y: u32) -> Value {
         json!({"op": "jump", "from": "p", "pdf": "/project/a.pdf", "page": 1, "x": 150, "y": y})
+    }
+
+    fn follow(main: &mut Main, mock: &MockHost, on: bool) {
+        send(main, mock, json!({"op": "follow", "from": "p", "on": on}));
+    }
+
+    /// The pages that following went to, and nothing else was done for it.
+    fn followed(mock: &MockHost) -> Vec<u64> {
+        assert!(told(mock).is_empty() && mock.timers().is_empty());
+        let reveals = reveals(mock);
+        assert!(reveals.iter().all(|place| place["follow"] == true && place["target"] == "/project/a.tex"));
+        reveals.iter().map(|place| place["page"].as_u64().unwrap()).collect()
+    }
+
+    #[test]
+    fn following_sends_each_new_line_once() {
+        let (mock, mut main) = (compiled_ide(), Main::default());
+        follow(&mut main, &mock, true);
+        for line in [4, 4, 2, 2, 4] {
+            point_at(&mut main, &mock, "/project/a.tex", line);
+        }
+        assert_eq!(followed(&mock), [2, 1, 2]);
+        point_at(&mut main, &mock, "/project/ch/one.tex", 4);
+        assert_eq!(followed(&mock).len(), 4, "the same line of another file is another place");
+    }
+
+    #[test]
+    fn nothing_is_sent_while_it_is_off() {
+        let (mock, mut main) = (compiled_ide(), Main::default());
+        point_at(&mut main, &mock, "/project/a.tex", 4);
+        follow(&mut main, &mock, true);
+        follow(&mut main, &mock, false);
+        point_at(&mut main, &mock, "/project/a.tex", 2);
+        assert_eq!(followed(&mock), [2]);
+    }
+
+    #[test]
+    fn a_moving_cursor_is_not_followed() {
+        let (mock, mut main) = (compiled_ide(), Main::default());
+        follow(&mut main, &mock, true);
+        for settled in [false, true] {
+            let data = json!({"path": "/project/a.tex", "line": 4, "col": 0, "settled": settled}).to_string();
+            main.handle_events(&[Event::Other { kind: "caret-moved".into(), data }], &mock.invocation());
+            assert_eq!(followed(&mock).len(), usize::from(settled));
+        }
+    }
+
+    #[test]
+    fn turning_it_on_goes_to_the_cursor() {
+        let (mock, mut main) = (compiled_ide(), Main::default());
+        point_at(&mut main, &mock, "/project/a.tex", 4);
+        for times in 1..3 {
+            follow(&mut main, &mock, true);
+            assert_eq!(followed(&mock).len(), times);
+            follow(&mut main, &mock, false);
+        }
+    }
+
+    #[test]
+    fn the_choice_to_follow_is_remembered() {
+        let (mock, mut main) = (compiled_ide(), Main::default());
+        send(&mut main, &mock, json!({"op": "open", "from": "p"}));
+        assert_eq!(last_state(&mock)["follow"], false);
+        follow(&mut main, &mock, true);
+        assert!(messages(&mock).contains(&json!({"op": "follow", "on": true})));
+        let mut main = Main::default();
+        send(&mut main, &mock, json!({"op": "open", "from": "p"}));
+        assert_eq!(last_state(&mock)["follow"], true);
+        point_at(&mut main, &mock, "/project/a.tex", 4);
+        assert_eq!(followed(&mock), [2]);
+    }
+
+    #[test]
+    fn following_is_silent() {
+        let (mock, mut main) = (compiled_ide(), Main::default());
+        follow(&mut main, &mock, true);
+        // Nothing of this line is in the PDF, this document has none, and this file is in no project.
+        point_at(&mut main, &mock, "/project/a.tex", 90);
+        point_at(&mut main, &mock, "/project/abc.tex", 2);
+        point_at(&mut main, &mock, "/other/x.tex", 2);
+        mock.add_file_bytes("/project/a.synctex.gz", b"damaged");
+        point_at(&mut main, &mock, "/project/a.tex", 4);
+        assert!(followed(&mock).is_empty());
+    }
+
+    #[test]
+    fn a_compile_pauses_following() {
+        let (mock, mut main) = (compiled_ide(), Main::default());
+        follow(&mut main, &mock, true);
+        send(&mut main, &mock, json!({"op": "compile", "from": "p"}));
+        point_at(&mut main, &mock, "/project/a.tex", 4);
+        assert!(reveals(&mock).is_empty());
+        end(&mut main, &mock, 0);
+        assert!(followed(&mock).is_empty());
+        point_at(&mut main, &mock, "/project/a.tex", 4);
+        assert_eq!(followed(&mock), [2]);
+    }
+
+    #[test]
+    fn a_double_click_does_not_move_the_pdf() {
+        let (mock, mut main) = (compiled_ide(), Main::default());
+        follow(&mut main, &mock, true);
+        point_at(&mut main, &mock, "/project/a.tex", 4);
+        send(&mut main, &mock, jump(95));
+        assert_eq!(mock.opened_locations(), [("/project/a.tex".into(), 2, 0)]);
+        point_at(&mut main, &mock, "/project/a.tex", 2);
+        assert_eq!(followed(&mock), [2]);
+        point_at(&mut main, &mock, "/project/a.tex", 4);
+        assert_eq!(followed(&mock), [2, 2]);
+        // The file became shorter: the cursor lands on its last line.
+        mock.add_file("/project/ch/one.tex", "one\n");
+        send(&mut main, &mock, jump(195));
+        point_at(&mut main, &mock, "/project/ch/one.tex", 1);
+        assert_eq!(followed(&mock), [2, 2]);
     }
 
     #[test]
