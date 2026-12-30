@@ -313,6 +313,13 @@ impl Views for Main {
                 self.follow();
                 return stored;
             }
+            Some("link") => {
+                let url = request["url"].as_str().ok_or("the page sent no link")?;
+                if host::open_url(url).is_err() {
+                    tell(&format!("OpenIDEA only opens web links. This one goes to {url}"));
+                }
+                return Ok(());
+            }
             Some("hello") => {
                 post_to(view, &json!({"op": "dark", "on": is_on(DARK_KEY)}));
                 return Ok(());
@@ -1784,6 +1791,26 @@ mod tests {
         assert_eq!((&reply["op"], &reply["to"]), (&json!("unreadable"), &json!("p")));
         assert_eq!(too_large("abc.pdf", MOST_PDF_BYTES), None);
         assert!(too_large("abc.pdf", MOST_PDF_BYTES + 1).unwrap().contains("16 MB"));
+    }
+
+    #[test]
+    fn a_web_link_of_the_pdf_opens_in_the_browser() {
+        let (mock, mut main) = (ide(), Main::default());
+        let url = "https://example.com/a?b=1&c=2#d";
+        for view in [VIEW, TAB] {
+            let message = json!({"op": "link", "url": url}).to_string();
+            main.handle(view, ViewEvent::Message(message), &mock.invocation()).unwrap();
+        }
+        assert_eq!(mock.opened_urls(), [url, url]);
+        assert!(told(&mock).is_empty());
+    }
+
+    #[test]
+    fn a_link_that_is_not_for_the_browser_is_shown() {
+        let (mock, mut main) = (ide(), Main::default());
+        send(&mut main, &mock, json!({"op": "link", "url": "mailto:a@example.com"}));
+        assert!(mock.opened_urls().is_empty());
+        assert_eq!(told(&mock), ["OpenIDEA only opens web links. This one goes to mailto:a@example.com"]);
     }
 
     #[test]

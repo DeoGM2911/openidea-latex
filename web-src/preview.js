@@ -7,7 +7,7 @@ const find = (id) => document.getElementById(id);
 const me = crypto.getRandomValues(new Uint32Array(2)).join("-");
 const send = (message) => openidea.postMessage(JSON.stringify({ ...message, from: me }));
 
-const viewer = createViewer(find("pages"));
+const viewer = createViewer(find("pages"), (url) => send({ op: "link", url }));
 const parts = new Parts();
 connectControls(document.querySelector("header"), viewer);
 const tools = connectTools(document.querySelector("header"), viewer, {

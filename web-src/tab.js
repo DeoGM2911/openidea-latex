@@ -3,9 +3,9 @@ import { isWhole } from "./logic.js";
 import { connectTools } from "./tools.js";
 import { createViewer, explain } from "./viewer.js";
 
-const viewer = createViewer(document.getElementById("pages"));
-connectControls(document.querySelector("header"), viewer);
 const send = (message) => openidea.postMessage(JSON.stringify(message));
+const viewer = createViewer(document.getElementById("pages"), (url) => send({ op: "link", url }));
+connectControls(document.querySelector("header"), viewer);
 const tools = connectTools(document.querySelector("header"), viewer, { onDark: (on) => send({ op: "dark", on }) });
 
 document.getElementById("pages").addEventListener("dblclick", (event) => {

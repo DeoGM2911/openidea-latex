@@ -1,5 +1,14 @@
 # Changes
 
+## Not released yet
+
+No new permission.
+
+### New
+
+- **Web links in the PDF** open in your browser, in the preview and in a PDF tab. Rest the mouse on a link to see where it
+  goes. Other addresses, such as an e-mail address, are shown in a notice, because OpenIDEA opens only web links.
+
 ## 0.4.0 (2026-12-30)
 
 No new permission.

@@ -26,6 +26,9 @@ const documents = {
   longer: paper(String.raw`\section{Fourth} Five and more`),
   short: String.raw`\documentclass{article}\begin{document}Hi\end{document}`,
   long: String.raw`\documentclass{article}\begin{document}1\newpage 2\newpage 3\newpage 4\newpage 5\end{document}`,
+  linked: String.raw`\documentclass{article}\usepackage{hyperref}\begin{document}
+\href{https://example.com/a?b=1\&c=2}{A site}\par\bigskip \href{mailto:a@example.com}{A person}\par\bigskip
+https://example.org/plain\end{document}`,
 };
 await Promise.all(
   Object.entries(documents).map(async ([name, tex]) => {
@@ -221,6 +224,12 @@ async function open(file, width = 900) {
       const event = { key, code, modifiers, windowsVirtualKeyCode };
       await ask("Input.dispatchKeyEvent", { type: "rawKeyDown", ...event });
       await ask("Input.dispatchKeyEvent", { type: "keyUp", ...event });
+    },
+    async click({ x, y }) {
+      for (const type of ["mousePressed", "mouseReleased"]) {
+        await ask("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
+      }
+      await pause(100);
     },
     async doubleClick({ x, y }) {
       for (const clickCount of [1, 2]) {
@@ -532,6 +541,40 @@ async function checkClicks(name, page, show) {
   await page.run(`document.querySelector("[data-control=fit]").click()`);
 }
 
+/** Web links go to the plugin, once for each click, and the page stays where it is. */
+async function checkLinks(name, page) {
+  const say = (what) => `${name}: ${what}`;
+  const sent = (op) => page.run(`stand.sent.filter((message) => message.op === "${op}")`);
+  const at = (url) => `[...document.querySelectorAll(".annotationLayer a")].find((link) => link.href === "${url}")`;
+  const middle = async (url) => {
+    if (!(await page.until(`!!${at(url)}`))) return check(say(`${url} is a link`), false);
+    return page.run(`(({ x, y, width, height }) => ({ x: x + width / 2, y: y + height / 2 }))(${at(url)}.getBoundingClientRect())`);
+  };
+  const [site, person, plain] = ["https://example.com/a?b=1&c=2", "mailto:a@example.com", "https://example.org/plain"];
+  const [where, jumps] = [await page.run("location.href"), (await sent("jump")).length];
+  const expected = [];
+  for (const url of [site, person, plain]) {
+    const point = await middle(url);
+    if (!point) continue;
+    await page.click(point);
+    expected.push(url);
+    const urls = (await sent("link")).map((message) => message.url);
+    check(say(`a click sends ${url}`), urls.join(" ") === expected.join(" "), urls);
+  }
+  check(say("a link says where it goes"), (await page.run(`${at(site)}?.title`)) === site, await page.run(`${at(site)}?.title`));
+  // Two clicks close together are the reader's one wish.
+  await pause(SETTLED);
+  await page.doubleClick(await middle(site));
+  expected.push(site);
+  check(say("a double-click sends it once"), (await sent("link")).length === expected.length, await sent("link"));
+  await page.run(`${at(site)}.focus()`);
+  await page.press("Enter");
+  expected.push(site);
+  check(say("Enter sends it"), (await sent("link")).length === expected.length, await sent("link"));
+  check(say("links send no jump"), (await sent("jump")).length === jumps);
+  check(say("the page stays"), (await page.run("location.href")) === where);
+}
+
 /** Jumps from the source: the preview shows and marks a place. */
 /** The button, and the places that the plugin sends while it is on. */
 async function checkFollow() {
@@ -683,6 +726,18 @@ async function checkPreviewClicks() {
   await checkReveal(page, (name) => showInPreview(page, name));
 }
 
+async function checkTabLinks() {
+  const page = await openTab();
+  await showInTab(page, "linked");
+  await checkLinks("tab", page);
+}
+
+async function checkPreviewLinks() {
+  const page = await openPreview();
+  await showInPreview(page, "linked");
+  await checkLinks("preview", page);
+}
+
 async function checkPreviewTools() {
   const page = await openPreview();
   const words = { text: 1100, headings: 34, notes: 100 };
@@ -700,7 +755,7 @@ async function checkPreviewTools() {
 }
 
 try {
-  const all = await Promise.allSettled([checkTab(), checkPreview(), checkTabTools(), checkPreviewTools(), checkTabClicks(), checkPreviewClicks(), checkFollow(), checkNoPdf()]);
+  const all = await Promise.allSettled([checkTab(), checkPreview(), checkTabTools(), checkPreviewTools(), checkTabClicks(), checkPreviewClicks(), checkFollow(), checkNoPdf(), checkTabLinks(), checkPreviewLinks()]);
   for (const { reason } of all) if (reason) throw reason;
 } catch (error) {
   check("the checks run to their end", false, error.stack);

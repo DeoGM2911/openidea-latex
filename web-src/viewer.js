@@ -13,8 +13,11 @@ const MARK_MS = 1500;
 /** A refreshed search goes back to its match one step at a time, and each step draws every match again. */
 const MOST_STEPS = 20;
 
-/** Shows PDFs inside `host`. A new document replaces the old one only once it is drawn. */
-export function createViewer(host) {
+/**
+ * Shows PDFs inside `host`. A new document replaces the old one only once it is drawn. `openLink` gets the address of a
+ * clicked link that leaves the PDF: the sandbox lets no page open one itself.
+ */
+export function createViewer(host, openLink) {
   let current = null;
   let newest = 0;
   const listeners = [];
@@ -33,7 +36,15 @@ export function createViewer(host) {
     host.append(container);
     const eventBus = new EventBus();
     const linkService = new PDFLinkService({ eventBus });
-    linkService.externalLinkEnabled = false;
+    const address = linkService.addLinkAttributes;
+    linkService.addLinkAttributes = (link, url, newWindow) => {
+      address.call(linkService, link, url, newWindow);
+      link.onclick = ({ detail }) => {
+        // The second click of a double-click would open it once more.
+        if (detail < 2) openLink(url);
+        return false;
+      };
+    };
     const slot = { container, eventBus, linkService };
     slot.findController = createFind(slot);
     slot.viewer = new PDFViewer({ container, eventBus, linkService, findController: slot.findController });

@@ -19,6 +19,7 @@ An [OpenIDEA](https://github.com/l0ng-ai/openidea) plugin that compiles LaTeX an
   LaTeX from writing a PDF, the preview keeps showing the last good one, and jumps keep working on it.
 - **Warnings** that mean the PDF is wrong are listed there too: undefined citations and references, and labels defined
   more than once. Mistakes in a `.bib` file that stop BibTeX or Biber are shown at their line.
+- **Links** in the PDF work: those inside it go to their place, and web links open in your browser.
 - **PDF files** open in a tab, which refreshes when the file is compiled again.
 - **`.bib` files** have colours, folding, completion, formatting, renaming and warnings. See
   [Bibliographies](#bibliographies).
