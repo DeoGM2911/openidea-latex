@@ -9,6 +9,8 @@ const icons = {
   find: icon('<circle cx="7" cy="7" r="4.3"/><path d="m10.2 10.2 3.6 3.6"/>'),
   outline: icon('<path d="M2 4h9M5 8h9M5 12h9"/>'),
   dark: icon('<circle cx="8" cy="8" r="5.6"/><path d="M8 2.4a5.6 5.6 0 0 1 0 11.2z" fill="currentColor"/>'),
+  // A text cursor, and an arrow to its place.
+  follow: icon('<path d="M2 2.5h4M4 2.5v11M2 13.5h4M8 8h6M11.5 5.5 14 8l-2.5 2.5"/>'),
 };
 
 function button(label, content, onclick) {
@@ -22,9 +24,9 @@ function button(label, content, onclick) {
 
 /**
  * Adds search, outline and dark pages to a page: buttons in `header`, the search bar below it, and the outline beside
- * the PDF. `onDark` hears of the user's choice.
+ * the PDF. `onDark` hears of the user's choice, and so does `onFollow`; without it there is no button to follow the cursor.
  */
-export function connectTools(header, viewer, { onDark }) {
+export function connectTools(header, viewer, { onDark, onFollow }) {
   const pages = document.getElementById("pages");
   const tool = (name, label, onclick) => {
     const made = button(label, icons[name], onclick);
@@ -134,8 +136,19 @@ export function connectTools(header, viewer, { onDark }) {
     onDark(dark);
   });
 
+  let following = false;
+  function setFollow(on) {
+    following = on;
+    press(followButton, on);
+  }
+  const followButton = tool("follow", "Follow the cursor", () => {
+    setFollow(!following);
+    onFollow(following);
+  });
+
   header.querySelector('[data-control="fit"]').after(findButton, outlineButton, darkButton);
+  if (onFollow) darkButton.after(followButton);
   header.after(bar);
   pages.before(panel);
-  return { setDark, refresh };
+  return { setDark, setFollow, refresh };
 }

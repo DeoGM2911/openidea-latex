@@ -251,8 +251,11 @@ export function createViewer(host) {
       const [left, , , top] = viewport.viewBox;
       return { page, x: x - left, y: top - y, word: pickedWord(target) };
     },
-    /** Scrolls to an area, in points from its page's top left, and marks it for a moment. */
-    mark({ page, x, y, width, height }) {
+    /**
+     * Scrolls to an area, in points from its page's top left, and marks it for a moment. `gently` leaves the page where it
+     * is when the area is in view.
+     */
+    mark({ page, x, y, width, height }, { gently = false } = {}) {
       if (!current || page < 1 || page > current.viewer.pagesCount) return;
       const { container, viewer } = current;
       const { div, viewport } = viewer.getPageView(page - 1);
@@ -262,7 +265,9 @@ export function createViewer(host) {
         viewport.convertToViewportPoint(left + x + width, top - y - height),
       ];
       const [[fromX, toX], [fromY, toY]] = [0, 1].map((axis) => corners.map((corner) => corner[axis]).sort((a, b) => a - b));
-      container.scrollTop = div.offsetTop + div.clientTop + (fromY + toY - container.clientHeight) / 2;
+      const [above, below] = [fromY, toY].map((edge) => div.offsetTop + div.clientTop + edge);
+      const seen = above >= container.scrollTop && below <= container.scrollTop + container.clientHeight;
+      if (!gently || !seen) container.scrollTop = (above + below - container.clientHeight) / 2;
       const across = div.offsetLeft + div.clientLeft + fromX;
       if (across < container.scrollLeft || across > container.scrollLeft + container.clientWidth - 40) {
         container.scrollLeft = across - 40;
@@ -272,7 +277,7 @@ export function createViewer(host) {
       mark.className = "mark";
       // Beside the pages, not in one: PDF.js empties a page when it draws it.
       mark.style.left = `${across}px`;
-      mark.style.top = `${div.offsetTop + div.clientTop + fromY}px`;
+      mark.style.top = `${above}px`;
       mark.style.width = `${toX - fromX}px`;
       mark.style.height = `${toY - fromY}px`;
       container.append(mark);

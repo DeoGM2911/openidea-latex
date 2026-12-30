@@ -52,7 +52,7 @@ function standIn() {
     state: (more) =>
       stand.say({
         op: "state", to: stand.sent[0].from, target: "/p/abc.tex", pdf: "/p/abc.pdf", hasPdf: false, status: "done",
-        problems: [], message: null, view: null, dark: false, words: null, ...more,
+        problems: [], message: null, view: null, dark: false, follow: false, words: null, ...more,
       }),
     async read() {
       if (stand.file === "gone") throw new Error("gone");
@@ -533,6 +533,60 @@ async function checkClicks(name, page, show) {
 }
 
 /** Jumps from the source: the preview shows and marks a place. */
+/** The button, and the places that the plugin sends while it is on. */
+async function checkFollow() {
+  const page = await openPreview();
+  const pressed = () => page.run(`document.querySelector("[data-tool=follow]").getAttribute("aria-pressed")`);
+  await showInPreview(page, "paper");
+  check("following is off at first", (await pressed()) === "false");
+  await page.run(`document.querySelector("[data-tool=follow]").click()`);
+  const sent = await page.run("stand.sent.at(-1)");
+  check("the choice to follow is sent", sent.op === "follow" && sent.on === true, sent);
+  check("the button shows it", (await pressed()) === "true");
+  await page.run(`stand.say({ op: "follow", on: false })`);
+  check("another preview turns it off", (await pressed()) === "false");
+  await page.run(`stand.state({ hasPdf: true, follow: true })`);
+  check("the preview opens with the remembered choice to follow", (await pressed()) === "true");
+  await page.shoot("follow");
+
+  const place = { page: 2, x: 150, y: 300, width: 200, height: 12 };
+  const follow = (more) =>
+    page.run(`stand.say(${JSON.stringify({ op: "reveal", follow: true, target: "/p/abc.tex", ...place, ...more })})`);
+  const top = () => page.run(scrollTop);
+  /** How far the mark is below the top of the view, and above its end. */
+  const mark = () =>
+    page.run(`(() => {
+      const mark = document.querySelector(".mark")?.getBoundingClientRect();
+      const view = document.querySelector(".slot").getBoundingClientRect();
+      return mark && { above: mark.top - view.top, below: view.bottom - mark.bottom };
+    })()`);
+  const isCentred = (seen) => !!seen && Math.abs(seen.above - seen.below) < 5;
+
+  await page.run(`${scrollTop} = 0`);
+  await follow();
+  check("a place out of view is scrolled to", isCentred(await mark()), await mark());
+  const there = await top();
+  await follow({ y: 350 });
+  check("a place in view is marked where it is", (await top()) === there && (await mark())?.above > 0, await mark());
+  // Moves the last place half over the edge.
+  await page.run(`${scrollTop} += ${(await mark()).above + 5}`);
+  await follow({ y: 350 });
+  check("a place partly in view is scrolled to", isCentred(await mark()), await mark());
+  await follow({ y: 100, height: 600 });
+  check("a place larger than the view is scrolled to", isCentred(await mark()), await mark());
+  check("following is not answered", !(await page.run(`stand.sent.some((message) => message.op === "revealed")`)));
+
+  await pause(1700);
+  const before = await top();
+  await follow({ target: "/p/other.tex", page: 4 });
+  await page.run(`document.getElementById("pages").style.display = "none"`);
+  await follow({ page: 4 });
+  await page.run(`document.getElementById("pages").style.display = ""`);
+  await pause(200);
+  check("another document and a hidden preview stay", (await mark()) === undefined || (await mark()) === null, await mark());
+  check("and don't scroll", Math.abs((await top()) - before) < 2, [before, await top()]);
+}
+
 async function checkReveal(page, show) {
   const area = { page: 4, x: 150, y: 400, width: 200, height: 12 };
   const reveal = (id, more) =>
@@ -611,6 +665,7 @@ async function checkNoPdf() {
 
 async function checkTabTools() {
   const page = await openTab();
+  check("a tab has no button to follow", await page.run(`!document.querySelector("[data-tool=follow]")`));
   check("the tab asks whether pages are dark", await page.run(`stand.sent.some((message) => message.op === "hello")`));
   await checkTools("tab", page, (name) => showInTab(page, name));
 }
@@ -645,7 +700,7 @@ async function checkPreviewTools() {
 }
 
 try {
-  const all = await Promise.allSettled([checkTab(), checkPreview(), checkTabTools(), checkPreviewTools(), checkTabClicks(), checkPreviewClicks(), checkNoPdf()]);
+  const all = await Promise.allSettled([checkTab(), checkPreview(), checkTabTools(), checkPreviewTools(), checkTabClicks(), checkPreviewClicks(), checkFollow(), checkNoPdf()]);
   for (const { reason } of all) if (reason) throw reason;
 } catch (error) {
   check("the checks run to their end", false, error.stack);

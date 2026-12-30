@@ -10,7 +10,10 @@ const send = (message) => openidea.postMessage(JSON.stringify({ ...message, from
 const viewer = createViewer(find("pages"));
 const parts = new Parts();
 connectControls(document.querySelector("header"), viewer);
-const tools = connectTools(document.querySelector("header"), viewer, { onDark: (on) => send({ op: "dark", on }) });
+const tools = connectTools(document.querySelector("header"), viewer, {
+  onDark: (on) => send({ op: "dark", on }),
+  onFollow: (on) => send({ op: "follow", on }),
+});
 
 /** The plugin's last word on the document this page shows. */
 let state = null;
@@ -37,14 +40,15 @@ function load() {
 
 function loaded() {
   loading = false;
-  if (reveal) viewer.mark(reveal);
+  if (reveal) viewer.mark(reveal, { gently: reveal.follow });
   reveal = null;
 }
 
 function onReveal(message) {
   // Without a PDF or room to show it, no answer: the plugin then says that the preview is hidden.
   if (message.target !== state?.target || !find("pages").clientHeight || !(loading || viewer.pageCount)) return;
-  send({ op: "revealed", id: message.id });
+  // Nobody waits for the answer when the PDF only follows the cursor.
+  if (!message.follow) send({ op: "revealed", id: message.id });
   reveal = message;
   if (!loading) loaded();
 }
@@ -67,6 +71,7 @@ function onState(next) {
     load();
   }
   tools.setDark(next.dark);
+  tools.setFollow(next.follow);
   notice(null);
   draw();
 }
@@ -186,6 +191,8 @@ openidea.onMessage((text) => {
       return onReveal(message);
     case "dark":
       return tools.setDark(message.on);
+    case "follow":
+      return tools.setFollow(message.on);
     case "part":
       return message.to === me ? onPart(message) : undefined;
     case "unreadable":
