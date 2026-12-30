@@ -7,9 +7,10 @@ use std::collections::{BTreeMap, BTreeSet};
 const MOST_FILES: usize = 300;
 
 /// What KaTeX lacks: a command, its parameters, and the nearest thing it has.
-const MISSING: [(&str, &str, &str); 12] = [
+const MISSING: [(&str, &str, &str); 15] = [
     ("\\label", "#1", ""),
     ("\\ensuremath", "#1", "{#1}"),
+    ("\\mbox", "", "\\text"),
     ("\\mathds", "", "\\mathbb"),
     ("\\mathbbm", "", "\\mathbb"),
     ("\\xspace", "", ""),
@@ -20,6 +21,8 @@ const MISSING: [(&str, &str, &str); 12] = [
     ("\\lefteqn", "#1", "\\mathrlap{#1}"),
     ("\\displaybreak", "", ""),
     ("\\vspace", "#1", ""),
+    ("\\leftroot", "#1", ""),
+    ("\\uproot", "#1", ""),
 ];
 
 /// A document's commands, in the order LaTeX reads them.

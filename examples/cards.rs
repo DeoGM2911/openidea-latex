@@ -22,7 +22,7 @@ const PREAMBLE: &str = r"
 ";
 
 /// Each formula, and the text it is drawn as; none when it has to be shown as an error.
-const FORMULAS: [(&str, Option<&str>); 44] = [
+const FORMULAS: [(&str, Option<&str>); 46] = [
     (r"$a+b$", Some("a+b")),
     (r"\(a\)", Some("a")),
     (r"$$a$$", Some("a")),
@@ -62,6 +62,8 @@ const FORMULAS: [(&str, Option<&str>); 44] = [
     (r"$\begin{cases}1&a\\2&b\end{cases}$", Some("{12ab")),
     (r"$\vspace{1em}a\displaybreak$", Some("a")),
     (r"$\bm{x}\boldsymbol{y}\mathcal{L}$", Some("xyL")),
+    (r"$x_{\mbox{e-p}}\mbox{ if $x$}$", Some("xe-pifx")),
+    (r"$\sqrt[\leftroot{-2}\uproot{2}n]{k}$", Some("nk")),
     (r"$\unknown{x}$", None),
     (r"$\frac{a$", None),
     (r"$\loop$", None),
