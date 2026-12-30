@@ -1,6 +1,6 @@
 # Version 0.4.0, follow the cursor and math preview: design
 
-Status: waiting for the user's approval
+Status: approved by the user on 2026-12-30
 
 ## Why
 
