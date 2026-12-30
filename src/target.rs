@@ -104,7 +104,7 @@ fn lower(path: &str) -> String {
     path.to_lowercase()
 }
 
-fn with_tex(path: &str) -> String {
+pub fn with_tex(path: &str) -> String {
     if lower(path).ends_with(".tex") { path.to_owned() } else { format!("{path}.tex") }
 }
 

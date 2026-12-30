@@ -2,6 +2,7 @@
 
 pub mod arxiv;
 pub mod bib;
+pub mod commands;
 pub mod find;
 pub mod jobs;
 mod kept;

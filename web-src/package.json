@@ -2,6 +2,14 @@
   "name": "openidea-latex-web",
   "private": true,
   "type": "module",
-  "scripts": { "build": "node build.mjs", "test": "node --test", "check": "node edge.check.mjs" },
-  "devDependencies": { "esbuild": "^0.25.0", "pdfjs-dist": "6.5.438" }
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test",
+    "check": "node edge.check.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0",
+    "katex": "0.19.1",
+    "pdfjs-dist": "6.5.438"
+  }
 }

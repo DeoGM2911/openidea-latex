@@ -1,10 +1,13 @@
 //! Finds the formula at a place in LaTeX source.
 
+use crate::commands::{Commands, adapted};
 use crate::target::code;
 use std::ops::Range;
 
 /// Longer formulas are not drawn.
 const MOST_BYTES: usize = 8 << 10;
+/// OpenIDEA takes up to 64 KiB.
+const MOST_CARD_BYTES: usize = 60 << 10;
 
 /// Environments that LaTeX sets in math mode, and the ones they are drawn with, without numbers.
 const ENVIRONMENTS: [(&str, Kind); 9] = [
@@ -115,7 +118,7 @@ fn paragraph(text: &str, at: usize) -> Option<Range<usize>> {
 }
 
 /// The start of the line after the one of `at`.
-fn line_end(text: &str, at: usize) -> usize {
+pub fn line_end(text: &str, at: usize) -> usize {
     text.as_bytes()[at..].iter().position(|byte| *byte == b'\n').map_or(text.len(), |i| at + i + 1)
 }
 
@@ -155,7 +158,7 @@ fn math_environment(rest: &str) -> Option<(&str, Kind)> {
 }
 
 /// The offset after the command at `at`, and after its argument when that is not read as LaTeX.
-fn after_command(text: &str, at: usize) -> usize {
+pub fn after_command(text: &str, at: usize) -> usize {
     let rest = &text[at + 1..];
     let letters = rest.bytes().take_while(u8::is_ascii_alphabetic).count();
     if letters == 0 {
@@ -245,9 +248,80 @@ fn group_end(text: &str, at: usize, comments: bool) -> Option<usize> {
     None
 }
 
+/// The formula as Markdown that OpenIDEA draws, with the commands of its document.
+pub fn card(text: &str, formula: &Formula, commands: &Commands) -> Option<String> {
+    let body = adapted(&text[formula.body.clone()]);
+    let drawn = match formula.kind {
+        Kind::Inline => format!("\\textstyle {}", body.trim()),
+        Kind::Display => body.trim().to_owned(),
+        Kind::Environment("eqnarray") => format!("\\begin{{align*}}{}\\end{{align*}}", two_columns(&body)),
+        Kind::Environment(name) => format!("\\begin{{{name}}}{body}\\end{{{name}}}"),
+    };
+    let needed = commands.needed(&drawn);
+    let line = if needed.is_empty() { "" } else { "\n" };
+    let tex = format!("{needed}{line}{drawn}");
+    let ticks = tex.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat(3.max(ticks + 1));
+    (tex.len() <= MOST_CARD_BYTES).then(|| format!("{fence}math\n{tex}\n{fence}"))
+}
+
+/// The rows of an `eqnarray` for `align`, which has no column for the sign between the sides.
+fn two_columns(body: &str) -> String {
+    let mut result = String::with_capacity(body.len());
+    let (mut pos, mut depth, mut columns) = (0, 0_usize, 0);
+    while let Some(c) = body[pos..].chars().next() {
+        let mut length = c.len_utf8();
+        match c {
+            '\\' => {
+                let rest = &body[pos + 1..];
+                length += rest.chars().next().map_or(0, char::len_utf8);
+                if rest.starts_with("begin{") {
+                    depth += 1;
+                } else if rest.starts_with("end{") {
+                    depth = depth.saturating_sub(1);
+                } else if rest.starts_with('\\') && depth == 0 {
+                    columns = 0;
+                }
+            }
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            '&' if depth == 0 => {
+                columns += 1;
+                if columns == 2 {
+                    length = 0;
+                    pos += 1;
+                }
+            }
+            _ => {}
+        }
+        result.push_str(&body[pos..pos + length]);
+        pos += length;
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::target::Files;
+
+    struct One<'a>(&'a str);
+
+    impl Files for One<'_> {
+        fn read(&self, path: &str) -> Option<String> {
+            (path == "/p/a.tex").then(|| self.0.to_owned())
+        }
+
+        fn tex_files(&self, _: &str) -> Vec<String> {
+            Vec::new()
+        }
+    }
+
+    /// The card of the only formula in `text`, in a document that says `preamble`.
+    fn card_of(preamble: &str, text: &str) -> String {
+        let commands = crate::commands::read("/p/a.tex", &One(preamble));
+        card(text, &formula_at(text, text.len() - 1).unwrap(), &commands).unwrap_or_default()
+    }
 
     /// The body of the formula at `‸`, which is taken out of `marked`.
     fn body(marked: &str) -> Option<String> {
@@ -394,6 +468,46 @@ mod tests {
         assert_eq!(body("a\r\n\r\n\\begin{align*}\r\nx‸\r\n\\end{align*}").as_deref(), Some("\r\nx\r\n"));
         // Not on the boundary of a character.
         assert!(formula_at("$ế$", 2).is_some());
+    }
+
+    #[test]
+    fn cards_are_math_blocks() {
+        let math = |tex: &str| format!("```math\n{tex}\n```");
+        for (text, wanted) in [
+            ("$ a+b $", "\\textstyle a+b"),
+            ("\\(a\\)", "\\textstyle a"),
+            ("$$a$$", "a"),
+            ("\\[\na\r\n\\]", "a"),
+            ("\\begin{equation}a\\end{equation}", "\\begin{equation*}a\\end{equation*}"),
+            ("\\begin{multline*}a\\\\b\\end{multline*}", "\\begin{gather*}a\\\\b\\end{gather*}"),
+            ("\\begin{alignat}{2}a&=b\\end{alignat}", "\\begin{alignat*}{2}a&=b\\end{alignat*}"),
+            ("$$a % $x$\n+b$$", "a \n+b"),
+            ("$$\\eqref{a_b}$$", "(\\text{a\\_b})"),
+        ] {
+            assert_eq!(card_of("", text), math(wanted), "{text}");
+        }
+        assert_eq!(card_of(r"\newcommand{\R}{\mathbb{R}}", "$$x\\in\\R$$"), math("\\def\\R{\\mathbb{R}}\nx\\in\\R"));
+        assert_eq!(card_of("", "$$\\text{```` a}$$"), "`````math\n\\text{```` a}\n`````");
+    }
+
+    #[test]
+    fn eqnarray_becomes_align() {
+        for (body, wanted) in [
+            ("a &=& b", "a &= b"),
+            ("a &=& b \\\\ &=& c \\& d", "a &= b \\\\ &= c \\& d"),
+            ("a &=& \\begin{array}{cc}1&2&3\\\\4&5&6\\end{array}", "a &= \\begin{array}{cc}1&2&3\\\\4&5&6\\end{array}"),
+            ("a &=& {b&c&d}", "a &= {b&c&d}"),
+            ("a & b", "a & b"),
+        ] {
+            let text = format!("\\begin{{eqnarray}}{body}\\end{{eqnarray}}");
+            assert_eq!(card_of("", &text), format!("```math\n\\begin{{align*}}{wanted}\\end{{align*}}\n```"));
+        }
+    }
+
+    #[test]
+    fn a_card_over_60_kb_is_none() {
+        let preamble = format!(r"\newcommand{{\x}}{{{}}}", "y".repeat(60 << 10));
+        assert_eq!(card_of(&preamble, r"$\x$"), "");
     }
 
     #[test]
