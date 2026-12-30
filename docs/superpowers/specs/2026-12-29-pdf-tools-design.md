@@ -1,6 +1,6 @@
 # Version 0.2.0, PDF tools: design
 
-Status: waiting for approval (2026-12-29)
+Status: approved (2026-12-29)
 
 ## Why
 
@@ -104,15 +104,15 @@ After edits that are not compiled yet, lines can be off by as many as were added
 
 - The preview's header shows the document's words. Its tooltip splits them: text, headings, captions and footnotes.
 - Counted from the saved source, following `\input`, `\include` and `\subfile`. Not counted: the preamble, commands,
-  math, comments, citation keys, labels, code listings and the bibliography.
+  math, comments, citation keys, labels, tables, code listings and the bibliography (`texcount` leaves tables out too).
 - **LaTeX: Count Words** shows the same numbers as a notification.
 - It updates when a file is saved and when the preview opens.
 - It is an estimate. On the test documents it must be within 2 % of `texcount` *(call)*, which is run only in tests.
 
 ## How it works
 
-- **Sync data.** latexmk already writes `name.synctex.gz` beside the PDF. The plugin unpacks and reads it when a jump is
-  asked for, and keeps the last one in memory until the next compile. A 131-page test document has 1 MB packed and
+- **Sync data.** latexmk already writes `name.synctex.gz` beside the PDF. The plugin reads it from the start for each jump
+  and keeps none of it in memory. A 131-page test document has 1 MB packed and
   6.7 MB unpacked. A file over 16 MB packed can't be read by plugins, and one over 128 MB unpacked is refused; both get
   a message.
 - **PDF to source.** The page sends the page number and the point, in PDF points from the top left. The plugin finds
@@ -131,7 +131,8 @@ After edits that are not compiled yet, lines can be off by as many as were added
 
 - Sync data: files made by real pdfLaTeX, XeLaTeX and LuaLaTeX, with an included file, a moved output folder and spaces
   in the path. Each jump is compared with TeX's `synctex` program.
-- Time: a jump in the 131-page document takes under one second in the built plugin. OpenIDEA stops a call after five.
+- Time: a jump in the 131-page document takes under one second in an unoptimized test build, and is tried in OpenIDEA,
+  which stops a call after five.
 - Words: the samples and a document with each excluded case, compared with `texcount`.
 - Pages in Edge, now under OpenIDEA's content security policy: search over a refresh, the outline, dark pages, and both
   jumps.
