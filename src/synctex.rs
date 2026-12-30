@@ -66,6 +66,8 @@ pub fn source_at(gz: &[u8], page: u32, x: f64, y: f64) -> Result<Option<Spot>, F
                     && records.len() < MOST
                     // What fills a paragraph's last line has the line after it.
                     && (source != *own || at < shape.right - 0.5)
+                    // LuaTeX gives the ends of words it could divide the last line it has read.
+                    && (source.tag != own.tag || source.line <= own.line)
                 {
                     records.push(((at - x).abs(), source));
                 }
@@ -481,7 +483,7 @@ pub(crate) mod tests {
     fn other_pages_are_ignored() {
         let gz = pack(&format!(
             "{LINE}{}",
-            LINE.replace("{1", "{2").replace("}1", "}2").replace("x1,3", "x1,30").replace("x1,4", "x1,31")
+            LINE.replace("{1", "{2").replace("}1", "}2").replace("x1,3", "x1,30").replace("1,4:", "1,31:")
         ));
         assert_eq!(at(&gz, 1, 130.0, 95.0).unwrap().1, 3);
         assert_eq!(at(&gz, 2, 130.0, 95.0).unwrap().1, 30);
@@ -587,6 +589,17 @@ pub(crate) mod tests {
         let gz = pack("Input:3:C:/p/./late.tex\n{1\n(3,2:100p,100p:200p,10p,2p\nx3,2:120p,100p\n)\n}1\n");
         assert_eq!(at(&gz, 1, 130.0, 95.0), Some(("C:/p/late.tex".into(), 2)));
         assert!(area_of(&gz, "C:/p", "C:/p/late.tex", 1).unwrap().is_some());
+    }
+
+    // LuaTeX divides words late, and gives their ends the last line it has read.
+    #[test]
+    fn a_line_after_the_paragraph_is_not_believed() {
+        let gz = pack(
+            "{1\n(1,4:100p,100p:200p,10p,2p\nx1,3:120p,100p\nx1,9:200p,100p\nx1,9:300p,100p\ng1,4:300p,100p\n)\n}1\n",
+        );
+        for x in [110.0, 190.0, 299.0] {
+            assert_eq!(at(&gz, 1, x, 95.0).unwrap().1, 3, "{x}");
+        }
     }
 
     #[test]

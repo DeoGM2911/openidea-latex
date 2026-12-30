@@ -465,6 +465,7 @@ async function synctex(...args) {
 /** Double-clicks in the PDF. `show` as above. */
 async function checkClicks(name, page, show) {
   const say = (what) => `${name}: ${what}`;
+  const picked = (jump) => jump?.word?.text.slice(jump.word.start, jump.word.end);
   const jumps = () => page.run(`stand.sent.filter((message) => message.op === "jump")`);
   await show("paper");
   const line = documents.paper.split("\n").findIndex((text) => text.includes("Inner")) + 1;
@@ -476,6 +477,7 @@ async function checkClicks(name, page, show) {
     await page.until(`!!${found}`);
     await page.run(`${found}.scrollIntoView({ block: "center", inline: "center" })`);
     await pause(300);
+    await page.until(`!document.querySelectorAll(".page")[1].classList.contains("loading")`);
     return page.run(`(({ x, y, width, height }) => ({ x, y, width, height }))(${found}.getBoundingClientRect())`);
   };
   for (const zoom of ["fitting", "enlarged"]) {
@@ -485,13 +487,25 @@ async function checkClicks(name, page, show) {
     const right = jump?.page === 2 && Math.abs(jump.x - Number(told.h)) < 3 &&
       jump.y < Number(told.v) + 2 && jump.y > Number(told.v) - 12;
     check(say(`a double-click sends its place, ${zoom}`), right, [jump, told]);
+    check(say(`and the word with the text around it, ${zoom}`),
+      picked(jump) === "The" && jump.word.text.includes("Inner\nThe word Luận and luận again, and Section 1."), jump?.word);
     const source = await synctex("edit", "-o", `${jump?.page}:${jump?.x}:${jump?.y}:paper.pdf`);
     check(say(`synctex finds the line there, ${zoom}`), Number(source.Line) === line, source);
     for (let i = 0; i < 4; i++) await page.run(`document.querySelector("[data-control=in]").click()`);
     await pause(SETTLED);
   }
-  const before = (await jumps()).length;
   await page.run(`document.querySelector("[data-control=fit]").click()`);
+  await pause(SETTLED);
+  // A match of the search is a piece of its own in the page.
+  await page.press("Control+f");
+  await page.type("ord");
+  await page.until(`!!document.querySelector(".textLayer .highlight")`);
+  await page.press("Escape");
+  const text = await find(".textLayer span", "The word");
+  await page.doubleClick({ x: text.x + text.width * 0.12, y: text.y + text.height / 2 });
+  const second = (await jumps()).at(-1);
+  check(say("a word in the middle of a line is sent"), picked(second) === "word", second?.word);
+  const before = (await jumps()).length;
   await pause(SETTLED);
   await page.until(`!!document.querySelector(".annotationLayer a")`);
   const link = await find(".annotationLayer section", "");

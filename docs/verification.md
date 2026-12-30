@@ -1,11 +1,16 @@
 # Verification of 0.2.0
 
-2026-12-29, Windows 11, TeX Live 2024. Not tried in OpenIDEA yet. It includes 0.1.1, which was never published.
+2026-12-29, Windows 11, TeX Live 2024. It includes 0.1.1, which was never published.
 
-- **Automated:** 163 Rust tests, 12 runs with real TeX, and 19 page tests. In the runs, for pdfLaTeX, XeLaTeX and LuaLaTeX,
+- **In OpenIDEA:** the user tried the linked plugin and reported "it works well"; results were not reported item by item.
+  Selecting the word after a double-click was added after that and has not been tried there yet.
+
+- **Automated:** 180 Rust tests, 13 runs with real TeX, and 19 page tests. In the runs, for pdfLaTeX, XeLaTeX and LuaLaTeX,
   a 16-page document writes down where each word is printed, and jumps in both directions are compared with that. List
   items, headings and captions are exact. The mark can be one printed line too low when only the first word of a source
   line fits on the line above, and one row too high in XeLaTeX's tables. Word counts are within 2 % of `texcount`.
+  A double-click on each of about 4,000 words of a two-column document that repeats a few dozen words selects the right one, but
+  for one word with pdfLaTeX, one with XeLaTeX and none with LuaLaTeX.
 - **Pages in Edge** under OpenIDEA's content security policy (`npm run check`): refresh, warnings, search, outline, dark
   pages, word count, double-clicks compared with `synctex`, and the mark after a jump, in the preview and in a PDF tab.
 - **Not checked:** the time of a jump inside OpenIDEA, whether its cursor event arrives as documented, and macOS and Linux.

@@ -27,7 +27,7 @@ Version 0.2.0 also carries the fixes made for 0.1.1, which was never published *
 - `.bib` editing: 0.3.0, because it needs the high-risk `process:texlab` permission.
 - Math preview.
 - The PDF following the cursor by itself.
-- Jumping to the exact word. SyncTeX from the usual engines knows lines, not columns.
+- Jumping from the source to the exact word. SyncTeX from the usual engines knows lines, not columns.
 - The outline in OpenIDEA's Structure window.
 
 ## Must not happen
@@ -61,7 +61,10 @@ A PDF opened in its own tab has the same buttons, without the word count and Com
 
 ### Jumping
 
-- **PDF to source:** double-click in the PDF. The file opens with the cursor on the line, in an included file too.
+- **PDF to source:** double-click in the PDF. The file opens with the word selected, in an included file too.
+  (Added after the first trial, at the user's request.) The page sends the word and the text around it; the plugin looks
+  for it up to 40 lines around the line that SyncTeX tells, and the neighbouring words choose between equal ones. If it
+  is not there, the cursor goes to the line.
   This works in the preview and in a PDF tab.
 - **Source to PDF:** `Ctrl+Alt+G`, **Show in PDF** in the editor's right-click menu, or a button above the editor. The
   preview scrolls to the place and marks it for a moment. From a chapter it shows the main document's PDF.

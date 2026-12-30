@@ -4,7 +4,7 @@ An [OpenIDEA](https://github.com/l0ng-ai/openidea) plugin that compiles LaTeX an
 
 - **Compile** with the button above the editor or `Ctrl+Alt+X`: `abc.tex` gives `abc.pdf` in the same folder.
 - **Live preview:** the PDF is compiled again and refreshed on every save, keeping your page and zoom.
-- **Jump both ways:** double-click in the PDF to go to that line of the source, also in an included file. Press
+- **Jump both ways:** double-click a word in the PDF to select it in the source, also in an included file. Press
   `Ctrl+Alt+G`, or use **Show in PDF** in the editor's right-click menu or above the editor, to mark the cursor's line in
   the PDF.
 - **Search** the PDF with `Ctrl+F`, open its **outline**, and turn its **pages dark**, all from the buttons above it. The
@@ -76,7 +76,9 @@ The plugin uses no network. It never turns on TeX's shell escape. A `.latexmkrc`
 
 - It compiles saved files, not unsaved typing. The hint about unsaved typing needs a UTF-8 file.
 - The side preview shows PDFs up to 16 MB; larger ones open in a tab (up to 64 MB).
-- Jumps know lines, not words, and use the last compile: after edits they can be off by the lines you added or removed.
+- A double-click selects the word when the source has it near there. What LaTeX makes itself, such as the number of a
+  citation, and math symbols go to the line. A word that is repeated close by can be the wrong one of them.
+- Jumps use the last compile: after edits they can be off by the lines you added or removed.
   They need the `.synctex.gz` file that a compile leaves beside the PDF; a PDF from elsewhere has none.
 - The word count is an estimate from the saved source, close to what `texcount` says. It leaves out the preamble, math,
   tables, code listings and the bibliography.

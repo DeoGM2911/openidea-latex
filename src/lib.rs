@@ -1,5 +1,6 @@
 //! LaTeX Live Preview: compiles with the installed `latexmk` and shows the PDF beside the source.
 
+pub mod find;
 pub mod jobs;
 mod kept;
 pub mod latexmk;
@@ -574,6 +575,14 @@ impl Main {
     }
 }
 
+/// The word that was double-clicked, in the printed text around it.
+#[derive(Deserialize)]
+struct Word {
+    text: String,
+    start: usize,
+    end: usize,
+}
+
 /// Opens the source of the clicked point, or says why it can't. Where nothing is printed there is nothing to say.
 fn open_source(ctx: &Invocation, pdf: &str, click: &Value) -> Result<Option<String>, Error> {
     let project = ctx.project().ok_or("Open a project first.")?;
@@ -592,7 +601,15 @@ fn open_source(ctx: &Invocation, pdf: &str, click: &Value) -> Result<Option<Stri
         let name = file_name(&spot.file);
         return Ok(Some(format!("This part comes from a file outside the project: {name}.")));
     };
-    host::open_location(&file, spot.line.saturating_sub(1), 0)?;
+    let word = serde_json::from_value::<Word>(click["word"].clone()).ok().and_then(|word| {
+        // With unsaved changes, as the editor has it.
+        let source = project.read_file(&file).ok()?;
+        find::find(&source, spot.line, &find::Click { text: &word.text, from: word.start, to: word.end })
+    });
+    match word {
+        Some(word) => host::open_editor(&file, Some(word))?,
+        None => host::open_location(&file, spot.line.saturating_sub(1), 0)?,
+    }
     Ok(None)
 }
 
@@ -1771,6 +1788,34 @@ mod tests {
         // Beside the text there is nothing to open.
         send(&mut main, &mock, jump(600));
         assert_eq!((mock.opened_locations().len(), told(&mock).len()), (2, 0));
+    }
+
+    #[test]
+    fn a_double_click_selects_the_word() {
+        let mut main = Main::default();
+        // Only the test reads the editor.
+        let mock = compiled_ide().with_capabilities(&["project.read", "storage", "editor.read"]);
+        // Unsaved text, as the editor has it.
+        let unsaved = "\\documentclass{article}\n\\begin{document}\nHé, 𝑥 Hi there\n\\end{document}\n";
+        mock.add_file("/project/a.tex", unsaved);
+        mock.open_editor("/project/a.tex", "latex", unsaved, &[]);
+        let selected = || {
+            let editor = mock.invocation().editor().unwrap();
+            (editor.path(), editor.selections().unwrap())
+        };
+        let mut click = jump(95);
+        click["word"] = json!({"text": "1\nHi there", "start": 2, "end": 4});
+        send(&mut main, &mock, click.clone());
+        let word = Range::new(Position::new(2, 7), Position::new(2, 9));
+        assert_eq!(selected(), ("/project/a.tex".into(), vec![word]));
+        assert!(mock.opened_locations().is_empty());
+        // Without the word in the source the line is still right.
+        for word in [json!({"text": "[1]", "start": 1, "end": 2}), json!({"text": 3}), json!(null)] {
+            click["word"] = word;
+            send(&mut main, &mock, click.clone());
+        }
+        assert_eq!(mock.opened_locations(), vec![("/project/a.tex".to_owned(), 2, 0); 3]);
+        assert!(told(&mock).is_empty());
     }
 
     #[test]

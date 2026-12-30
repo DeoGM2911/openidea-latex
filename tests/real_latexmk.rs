@@ -1,5 +1,6 @@
 //! Runs the installed latexmk: `cargo test --test real_latexmk -- --ignored`.
 
+use openidea_latex::find::{Click, find};
 use openidea_latex::latexmk::{ENV, Engine, clean_args, compile_args, parse_log};
 use openidea_latex::report::{
     failed_bibliographies, output_folders, parse_blg, parse_warnings, point_at_missing_files,
@@ -7,6 +8,7 @@ use openidea_latex::report::{
 use openidea_latex::synctex::{Area, area_of, names, source_at};
 use openidea_latex::target::{Files, parts, relative};
 use openidea_latex::words::{Count, count};
+use openidea_plugin::{Position, Range};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -550,6 +552,141 @@ fn jumps_land_on_the_printed_words() {
                     }
                 }
                 assert!(wrong.is_empty(), "{name}: {} wrong\n{}", wrong.len(), wrong.join("\n"));
+            });
+        }
+    });
+}
+
+/// A document of few different words, so that each is printed many times, and where each word is in the source: its
+/// letters, line, and first and last column.
+fn repeated(engine: Engine) -> (String, Vec<(&'static str, Range)>) {
+    const WORDS: [(&str, &str); 40] = [
+        ("the", "the"),
+        ("the", "the"),
+        ("the", "the"),
+        ("of", "of"),
+        ("of", "of"),
+        ("and", "and"),
+        ("a", "a"),
+        ("to", "to"),
+        ("in", "in"),
+        ("is", "is"),
+        ("that", "that"),
+        ("for", "for"),
+        ("it", "it"),
+        ("with", "with"),
+        ("as", "as"),
+        ("on", "on"),
+        ("be", "be"),
+        ("this", "this"),
+        ("are", "are"),
+        ("we", "we"),
+        ("model", "model"),
+        ("results", "results"),
+        ("significant", "significant"),
+        ("method", "method"),
+        ("distribution", "distribution"),
+        ("efficient", "efficient"),
+        ("approximation", "approximation"),
+        ("resume", r"r\'esum\'e"),
+        ("resume", "résumé"),
+        ("naive", r#"na\"{\i}ve"#),
+        ("Godel", r#"G\"odel"#),
+        ("experimental", "experimental"),
+        ("international", "international"),
+        ("table", "table"),
+        ("show", "show"),
+        ("from", "from"),
+        ("which", "which"),
+        ("probability", "probability"),
+        ("function", "function"),
+        ("characteristic", "characteristic"),
+    ];
+    let mut tex = String::from("\\documentclass[twocolumn]{article}\n");
+    tex += if engine == Engine::PdfLatex { "\\usepackage[utf8]{inputenc}\n" } else { "\\usepackage{fontspec}\n" };
+    tex += "\\pagestyle{empty}\n\\begin{document}\n";
+    let mut places = Vec::new();
+    let mut printed = Printed::new();
+    let mut line_of = |tex: &mut String, before: &str, count: u32, after: &str| {
+        let line = tex.lines().count() as u32;
+        let mut text = String::from(before);
+        for index in 0..count {
+            let (letters, word) = WORDS[printed.pick(0, 39) as usize];
+            text += if index > 0 { " " } else { "" };
+            let (open, close) = if printed.pick(0, 11) == 0 { (r"\emph{", "}") } else { ("", "") };
+            text += open;
+            let start = text.encode_utf16().count() as u32;
+            text += word;
+            let end = text.encode_utf16().count() as u32;
+            places.push((letters, Range::new(Position::new(line, start), Position::new(line, end))));
+            text += close;
+            text += if printed.pick(0, 14) == 0 { "," } else { "" };
+        }
+        *tex += &format!("{text}{after}\n");
+        printed.pick(0, 9)
+    };
+    for part in 0..24 {
+        line_of(&mut tex, r"\section*{", 3, "}\\label{sec:the}");
+        // The source has short lines, or a whole paragraph in one.
+        for _ in 0..if part % 2 == 0 { 9 } else { 1 } {
+            line_of(&mut tex, "", if part % 2 == 0 { 11 } else { 120 }, "");
+        }
+        tex += "\n\\begin{itemize}\n";
+        for _ in 0..3 {
+            line_of(&mut tex, r"\item ", 9, ".");
+        }
+        tex += "\\end{itemize}\n";
+        line_of(&mut tex, "", 25, " % the model of the function");
+        tex += "\n";
+    }
+    (tex + "\\end{document}\n", places)
+}
+
+#[test]
+#[ignore = "needs TeX and Node"]
+fn double_clicks_select_the_printed_word() {
+    let web = Path::new(env!("CARGO_MANIFEST_DIR")).join("web-src");
+    std::thread::scope(|scope| {
+        for (engine, name) in
+            [(Engine::PdfLatex, "pdflatex"), (Engine::XeLatex, "xelatex"), (Engine::LuaLatex, "lualatex")]
+        {
+            let web = &web;
+            scope.spawn(move || {
+                let (tex, places) = repeated(engine);
+                let dir = folder(&format!("repeated-{name}"));
+                std::fs::write(dir.join("a.tex"), &tex).unwrap();
+                assert!(latexmk(&dir, &compile_args(engine, "a.tex", None)), "{name}");
+                let gz = std::fs::read(dir.join("a.synctex.gz")).unwrap();
+                let node = Command::new("node").arg(web.join("printed.mjs")).arg(dir.join("a.pdf")).output().unwrap();
+                assert!(node.status.success(), "{}", String::from_utf8_lossy(&node.stderr));
+                let clicks: Vec<serde_json::Value> = serde_json::from_slice(&node.stdout).unwrap();
+                // Printed words come in the order of the source; one that is broken at a line's end comes in two parts.
+                let (mut at, mut rest) = (0, places[0].0.to_lowercase());
+                let (mut wrong, mut lost) = (Vec::new(), 0);
+                for click in &clicks {
+                    let number = |key: &str| click[key].as_f64().unwrap();
+                    let letters = click["letters"].as_str().unwrap();
+                    if rest.is_empty() {
+                        at += 1;
+                        rest = places[at].0.to_lowercase();
+                    }
+                    rest = rest.strip_prefix(letters).unwrap_or_else(|| panic!("{name}: {rest}, {click}")).to_owned();
+                    let spot = source_at(&gz, number("page") as u32, number("x"), number("y")).unwrap();
+                    let place = Click {
+                        text: click["text"].as_str().unwrap(),
+                        from: number("start") as usize,
+                        to: number("end") as usize,
+                    };
+                    let found = spot.and_then(|spot| find(&tex, spot.line, &place));
+                    lost += usize::from(found.is_none());
+                    if found != Some(places[at].1) {
+                        wrong.push(format!("{letters} at {:?}: {found:?}", places[at].1));
+                    }
+                }
+                println!("{name}: {} clicks, {} wrong, {lost} of them not found", clicks.len(), wrong.len());
+                println!("{}", wrong.iter().take(12).cloned().collect::<Vec<_>>().join("\n"));
+                assert_eq!(at + 1, places.len());
+                assert!(wrong.len() * 200 < clicks.len(), "{name}: {} of {} wrong", wrong.len(), clicks.len());
             });
         }
     });

@@ -421,7 +421,7 @@ fn after_math<'a>(text: &'a str, end: &str) -> &'a str {
 }
 
 /// Chinese and Japanese have no spaces between words; `texcount` counts their characters.
-fn is_ideograph(c: char) -> bool {
+pub fn is_ideograph(c: char) -> bool {
     matches!(c, '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' | '\u{20000}'..='\u{2ffff}')
 }
 

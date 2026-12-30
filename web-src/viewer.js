@@ -174,12 +174,13 @@ export function createViewer(host) {
     changed();
   }
 
-  // The first click of a double-click on a link already follows it, so the second one can land on anything.
+  // The first click of a double-click on a link already follows it, so the second one can land on anything. While text is
+  // selected, PDF.js lets only the second one reach the link.
   let onLink = false;
   host.addEventListener(
     "mousedown",
     (event) => {
-      if (event.detail <= 1) onLink = !!event.target.closest("a");
+      onLink = (event.detail > 1 && onLink) || !!event.target.closest("a");
     },
     true,
   );
@@ -236,7 +237,10 @@ export function createViewer(host) {
     goToDest(dest) {
       if (dest) current?.linkService.goToDestination(dest);
     },
-    /** Where the mouse is: `{ page, x, y }` in points from the page's top left, or null outside a page or on a link. */
+    /**
+     * Where a double-click was: `{ page, x, y, word }`, in points from the page's top left, or null outside a page or on a
+     * link.
+     */
     pointAt({ target, clientX, clientY }) {
       const div = target.closest(".page");
       if (!div || onLink || !current?.container.contains(div)) return null;
@@ -245,7 +249,7 @@ export function createViewer(host) {
       const box = div.getBoundingClientRect();
       const [x, y] = viewport.convertToPdfPoint(clientX - box.left - div.clientLeft, clientY - box.top - div.clientTop);
       const [left, , , top] = viewport.viewBox;
-      return { page, x: x - left, y: top - y };
+      return { page, x: x - left, y: top - y, word: pickedWord(target) };
     },
     /** Scrolls to an area, in points from its page's top left, and marks it for a moment. */
     mark({ page, x, y, width, height }) {
@@ -285,6 +289,45 @@ export function createViewer(host) {
       listeners.push(listener);
     },
   };
+}
+
+/** How much text on each side of a word tells the plugin which one it is. */
+const AROUND = 400;
+
+/**
+ * The word that a double-click on `target` selected: `{ text, start, end }` in the text around it, or null when there is
+ * none. `\n` ends a printed line; a zero-width space is where a new piece of text starts.
+ */
+function pickedWord(target) {
+  const selection = getSelection();
+  const picked = selection.toString();
+  const layer = target.closest(".textLayer");
+  if (!layer || target === layer || !picked.trim()) return null;
+  const range = selection.getRangeAt(0);
+  let text = "";
+  let start = -1;
+  let piece = null;
+  const nodes = document.createTreeWalker(layer, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+  while (nodes.nextNode()) {
+    const node = nodes.currentNode;
+    if (node.nodeName === "BR") text += "\n";
+    if (node.nodeType !== Node.TEXT_NODE) continue;
+    // A match of the search is marked inside its piece.
+    const owner = node.parentElement.closest("span:not(.highlight)");
+    if (piece && owner !== piece && !text.endsWith("\n")) text += "\u200b";
+    piece = owner;
+    if (start < 0) {
+      if (node === range.startContainer && range.startOffset < node.length) start = text.length + range.startOffset;
+      // The range can also start at the end of the piece before, or at an element.
+      else if (node !== range.startContainer && range.comparePoint(node, 0) === 0) start = text.length;
+    }
+    text += node.data;
+  }
+  if (start < 0) return null;
+  start += picked.length - picked.trimStart().length;
+  const from = Math.max(start - AROUND, 0);
+  const end = start + picked.trim().split("\n")[0].length;
+  return { text: text.slice(from, end + AROUND), start: start - from, end: end - from };
 }
 
 /** Why a PDF could not be shown, in plain words. */
