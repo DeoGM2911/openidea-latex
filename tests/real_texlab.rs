@@ -8,8 +8,7 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
-const MAIN: &str =
-    "\\documentclass{article}\n\\begin{document}\n\\cite{knuth}\n\\bibliography{refs}\n\\end{document}\n";
+const MAIN: &str = "\\documentclass{article}\n\\begin{document}\n\\cite{knuth}\n\\include{chapters/one}\n\\bibliography{refs}\n\\end{document}\n";
 const REFS: &str = "@book{knuth,\n  title = {The Book},\n  auth\n}\n@misc{alone, title = {A}}\n@misc{twice, title = {B}}\n@misc{twice, title = {C}}\n";
 
 struct Server {
@@ -122,7 +121,9 @@ fn uri(path: &Path) -> String {
 #[ignore = "needs TexLab"]
 fn a_document_and_its_bibliography_in_one_server() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("texlab");
-    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(dir.join("chapters")).unwrap();
+    // It is not open; TexLab has to find it on its own.
+    std::fs::write(dir.join("chapters/one.tex"), "One \\cite{knuth}\n").unwrap();
     let (main, refs) = (dir.join("main.tex"), dir.join("refs.bib"));
     std::fs::write(&main, MAIN).unwrap();
     std::fs::write(&refs, REFS).unwrap();
@@ -147,7 +148,7 @@ fn a_document_and_its_bibliography_in_one_server() {
             .map(|change| change["textDocument"]["uri"].as_str().unwrap().to_owned())
             .collect(),
     };
-    for name in ["main.tex", "refs.bib"] {
+    for name in ["main.tex", "refs.bib", "chapters/one.tex"] {
         assert!(changed.iter().any(|uri| uri.ends_with(name)), "{edits}");
     }
 
