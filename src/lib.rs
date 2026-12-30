@@ -7,6 +7,7 @@ pub mod pdf;
 pub mod report;
 pub mod synctex;
 pub mod target;
+pub mod words;
 
 use jobs::{Ask, Jobs};
 use latexmk::{Engine, Problem};

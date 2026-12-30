@@ -134,27 +134,36 @@ pub fn code(line: &str) -> &str {
     line
 }
 
-/// Whether `main` pulls in `wanted`, directly or through other files. TeX looks files up
-/// from the document's folder, wherever the `\input` stands.
+/// The document and the files it includes, each once. TeX looks files up from the document's folder, wherever
+/// the `\input` stands.
+pub fn parts(main: &str, files: &impl Files) -> Vec<String> {
+    linked(main, files).into_iter().filter(|(_, exists)| *exists).map(|(path, _)| path).collect()
+}
+
+/// Whether `main` pulls in `wanted`, directly or through other files.
 fn includes(main: &str, wanted: &str, files: &impl Files) -> bool {
+    linked(main, files).iter().skip(1).any(|(path, _)| same(path, wanted))
+}
+
+/// `main` and every file it names, directly or through other files, each once, and whether it exists.
+fn linked(main: &str, files: &impl Files) -> Vec<(String, bool)> {
     const MOST_FILES: usize = 200;
     let dir = folder(main);
-    let mut seen = vec![main.to_owned()];
+    let mut found = vec![(main.to_owned(), false)];
     let mut next = 0;
-    while next < seen.len() && seen.len() <= MOST_FILES {
-        let text = files.read(&seen[next]).unwrap_or_default();
-        next += 1;
-        for name in text.lines().flat_map(|line| included(code(line))) {
-            let path = with_tex(&join(dir, &name));
-            if same(&path, wanted) {
-                return true;
-            }
-            if !seen.iter().any(|old| same(old, &path)) {
-                seen.push(path);
+    while next < found.len() {
+        if let Some(text) = files.read(&found[next].0) {
+            found[next].1 = true;
+            for name in text.lines().flat_map(|line| included(code(line))) {
+                let path = with_tex(&join(dir, &name));
+                if found.len() < MOST_FILES && !found.iter().any(|(old, _)| same(old, &path)) {
+                    found.push((path, false));
+                }
             }
         }
+        next += 1;
     }
-    false
+    found
 }
 
 /// The files one line of code includes.
@@ -207,6 +216,19 @@ mod tests {
 
     fn main_with(body: &str) -> String {
         format!("\\documentclass{{book}}\n\\begin{{document}}\n{body}\n\\end{{document}}\n")
+    }
+
+    #[test]
+    fn parts_lists_each_file_once() {
+        let main = main_with("\\input{ch/one}\\input{ch/one}\n% \\input{no}\n\\include{two}\\input{gone}");
+        let list = [
+            ("a.tex", main.as_str()),
+            ("ch/one.tex", "\\input{a}\\input{three.tex}"),
+            ("two.tex", ""),
+            ("three.tex", ""),
+        ];
+        let found = parts("C:/p/a.tex", &files(&list));
+        assert_eq!(found, ["C:/p/a.tex", "C:/p/ch/one.tex", "C:/p/two.tex", "C:/p/three.tex"]);
     }
 
     #[test]

@@ -5,7 +5,8 @@ use openidea_latex::report::{
     failed_bibliographies, output_folders, parse_blg, parse_warnings, point_at_missing_files,
 };
 use openidea_latex::synctex::{Area, area_of, names, source_at};
-use openidea_latex::target::relative;
+use openidea_latex::target::{Files, parts, relative};
+use openidea_latex::words::{Count, count};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -295,4 +296,92 @@ fn a_long_document_is_read_in_time() {
     // The plugin is optimized; OpenIDEA stops a call after five seconds.
     let limit = if cfg!(debug_assertions) { 4.0 } else { 1.0 };
     assert!(fastest < limit, "{fastest} s");
+}
+
+struct Disk;
+
+impl Files for Disk {
+    fn read(&self, path: &str) -> Option<String> {
+        std::fs::read_to_string(path).ok()
+    }
+    fn tex_files(&self, _: &str) -> Vec<String> {
+        Vec::new()
+    }
+}
+
+/// Text in ordinary proportions, with every construct the counter knows. `texcount` counts the
+/// page in `\cite[p.~3]{…}` and the address in `\url{…}`, and reads `na\"\i ve` as two words; we do not.
+fn long_text() -> String {
+    let mut tex = String::from(
+        "\\documentclass{article}\n\\usepackage{amsmath,graphicx,hyperref,xcolor}\n\\newcommand{\\term}[1]{\\emph{#1}}\n\\title{A Long Test}\n\\begin{document}\n\\maketitle\n",
+    );
+    for n in 1..=12 {
+        let bakery = if n == 1 { r#"na\"\i ve bakery"# } else { "bakery" };
+        tex += &format!(
+            r#"\section{{Results of part {n}}}\label{{sec:{n}}}
+The quick brown fox, which was well-known in 1984, jumps over the lazy dog --- and it's
+\textbf{{never}} tired of it~\cite[p.~3]{{knuth}}. A caf\'e near the {bakery} sells about 50\% of its
+bread before noon % not counted at all
+because people wake up early, e.g.\ on Mondays. Luận văn này viết bằng tiếng Việt.
+
+As Section~\ref{{sec:{n}}} says, let $x + y = z$ be true for every \term{{prime number}} and
+\[ \int_0^1 f(x)\,dx = 1 \]
+so that nothing else is needed.\footnote{{This was shown a long time ago by others.}}
+\begin{{align}}
+  a &= b + c \\ \text{{if so}}
+\end{{align}}
+\begin{{itemize}}
+  \item The first item has a few words in it.
+  \item The second one links to \href{{https://example.org/a}}{{another page}} and \url{{https://example.org}}.
+\end{{itemize}}
+\subsection*{{A smaller heading}}
+\begin{{figure}}[ht]
+  \centering
+  \includegraphics[width=0.5\textwidth]{{picture}}
+  \caption{{A picture of the fox and the dog}}
+\end{{figure}}
+\begin{{tabular}}{{ll}}
+  one & two \\
+\end{{tabular}}
+\begin{{verbatim}}
+let code = 1;
+\end{{verbatim}}
+The \verb|code| above is {{\bf not}} counted, but \textcolor{{red}}{{this sentence}} is, up to its very last word.
+
+Most of a document is plain text like this paragraph, which has no commands at all. It is here so that the
+places where the two counters disagree on purpose are about as rare as they are in a real document, where
+several sentences pass before the next command comes along.
+
+"#
+        );
+    }
+    tex + "\\begin{thebibliography}{9}\\bibitem{knuth} Knuth, The Book.\\end{thebibliography}\n\\end{document}\n"
+}
+
+#[test]
+#[ignore = "needs TeX"]
+fn words_are_close_to_texcount() {
+    let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples");
+    let long = folder("words").join("long.tex");
+    std::fs::write(&long, long_text()).unwrap();
+    for tex in [samples.join("single/abc.tex"), samples.join("thesis/main.tex"), long] {
+        let output = Command::new("texcount")
+            .args(["-brief", "-utf8", "-total", "-inc"])
+            .arg(tex.file_name().unwrap())
+            .current_dir(tex.parent().unwrap())
+            .output()
+            .unwrap();
+        // `21+3+0 (1/0/0/0) Total`: text, headings, notes.
+        let output = String::from_utf8_lossy(&output.stdout).into_owned();
+        let line = output.lines().find(|line| line.ends_with("Total")).unwrap();
+        let theirs: Vec<u32> = line.split(' ').next().unwrap().split('+').map(|n| n.parse().unwrap()).collect();
+        let mut ours = Count::default();
+        for part in parts(&slashes(&tex), &Disk) {
+            ours += count(&std::fs::read_to_string(part).unwrap());
+        }
+        println!("{}: texcount {theirs:?}, we {ours:?}", tex.display());
+        let total: u32 = theirs.iter().sum();
+        let allowed = if total < 50 { 1 } else { total / 50 };
+        assert!(ours.total().abs_diff(total) <= allowed, "{}: {theirs:?} {ours:?}", tex.display());
+    }
 }
