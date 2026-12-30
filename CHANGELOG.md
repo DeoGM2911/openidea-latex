@@ -1,5 +1,17 @@
 # Changes
 
+## 0.4.0 (not released yet)
+
+No new permission.
+
+### New
+
+- **Formulas under the mouse:** rest the mouse on a formula, or press `F1` in it, to see it drawn, with changes you have
+  not saved. It uses the commands your document defines, in all its files and in its own packages. What can't be drawn,
+  such as a command of a special package, is shown in red.
+- **Follow the cursor:** a button above the preview. While it is on, the PDF goes to the line where your cursor rests, and
+  marks it. The page only moves when that line is out of view. The choice is remembered.
+
 ## 0.3.0 (2026-12-29)
 
 **OpenIDEA keeps this update off until you review its new permissions** in Settings › Plugins. All four are optional:

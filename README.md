@@ -7,6 +7,10 @@ An [OpenIDEA](https://github.com/l0ng-ai/openidea) plugin that compiles LaTeX an
 - **Jump both ways:** double-click a word in the PDF to select it in the source, also in an included file. Press
   `Ctrl+Alt+G`, or use **Show in PDF** in the editor's right-click menu or above the editor, to mark the cursor's line in
   the PDF.
+- **Follow the cursor**, with the last button above the preview: the PDF goes to the line where your cursor rests. The page
+  only moves when that line is out of view.
+- **See a formula drawn:** rest the mouse on it in the source, or press `F1` in it. It includes unsaved changes and the
+  commands your document defines.
 - **Search** the PDF with `Ctrl+F`, open its **outline**, and turn its **pages dark**, all from the buttons above it. The
   search ignores accents: `luan` finds "luận". The outline needs the `hyperref` package in your document.
 - **Word count** above the preview, or with **LaTeX: Count Words**: text, headings, and captions with footnotes, in all
@@ -79,9 +83,9 @@ Settings › Plugins › LaTeX Live Preview: whether saving compiles, and the en
 | Permission | Why |
 | --- | --- |
 | `process:latexmk` | Runs `latexmk` to compile your document. High risk: it runs a program on your machine. |
-| `project.read` | Reads your `.tex` files to find the main document, to count their words, and the log, PDF and SyncTeX file to show them. |
-| `events` | Hears that a file was saved, to compile it again, and where the cursor is, for **Show in PDF**. |
-| `storage` | Remembers when each `.bib` file was last told about, the main file you chose, the last errors, your place in each PDF, the last cursor place in a `.tex` file, and dark pages. |
+| `project.read` | Reads your `.tex` files to find the main document, to count their words and to know your own commands in formulas, and the log, PDF and SyncTeX file to show them. |
+| `events` | Hears that a file was saved, to compile it again, and where the cursor is, for **Show in PDF** and for following it. |
+| `storage` | Remembers when each `.bib` file was last told about, the main file you chose, the last errors, your place in each PDF, the last cursor place in a `.tex` file, dark pages, and whether the PDF follows the cursor. |
 | `process:texlab` (optional) | OpenIDEA starts TexLab for `.bib` files. High risk: it runs a program on your machine. |
 | `net:arxiv.org` (optional) | Gets the reference of a paper when you use **Add arXiv Reference**. |
 | `editor.read` (optional) | Looks whether that paper is already in the open `.bib` file, and whether a LaTeX file is open. |
@@ -104,6 +108,10 @@ your computer's address, as with any request. It never turns on TeX's shell esca
   They need the `.synctex.gz` file that a compile leaves beside the PDF; a PDF from elsewhere has none.
 - The word count is an estimate from the saved source, close to what `texcount` says. It leaves out the preamble, math,
   tables, code listings and the bibliography.
+- Formulas are drawn by KaTeX, which OpenIDEA contains, not by LaTeX. Commands of special packages, such as `physics` or
+  `nicematrix`, appear in red. Equation numbers are left out, and references show the label's name. Your own commands are
+  read from saved files. Shortcuts for environments, such as `\be … \ee`, and formulas over 8 KB are not drawn.
+- Following stays still while the document compiles, and where a line has nothing in the PDF.
 - Dark pages reverse the lightness of photos as well.
 - Helper files (`.aux`, `.log`, …) stay beside the source. **LaTeX: Clean Helper Files** removes them.
 - After an update replaces `latexmk`, OpenIDEA asks you to approve it again.
@@ -116,7 +124,7 @@ your computer's address, as with any request. It never turns on TeX's shell esca
 ## Build
 
 ```sh
-(cd web-src && npm ci && npm run build && npm test)
+(cd web-src && npm ci && npm run build && npm test)   # the tests also run cargo
 (cd web-src && npm run check)                   # both pages in headless Edge or Chrome; needs pdflatex
 cargo test                                      # add `--test real_latexmk -- --ignored` to run your own latexmk
 openidea-plugin build                           # dist/plugin.wasm, checked like an install
