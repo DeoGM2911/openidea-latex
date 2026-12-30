@@ -691,3 +691,32 @@ fn double_clicks_select_the_printed_word() {
         }
     });
 }
+
+/// What [`Main`](openidea_latex::Main) keeps copies for.
+#[test]
+#[ignore = "needs TeX"]
+fn a_fatal_error_removes_the_link_data() {
+    std::thread::scope(|scope| {
+        for (engine, name) in
+            [(Engine::PdfLatex, "pdflatex"), (Engine::XeLatex, "xelatex"), (Engine::LuaLatex, "lualatex")]
+        {
+            scope.spawn(move || {
+                let dir = folder(&format!("fatal-{name}"));
+                let write = |body: &str| {
+                    let text =
+                        format!("\\documentclass{{article}}\n\\begin{{document}}\nHi\n{body}\n\\end{{document}}\n");
+                    std::fs::write(dir.join("a.tex"), text).unwrap();
+                };
+                write("");
+                assert!(latexmk(&dir, &compile_args(engine, "a.tex", None)));
+                assert!(dir.join("a.synctex.gz").exists());
+                let before = std::fs::read(dir.join("a.pdf")).unwrap();
+                write("\\input{gone}");
+                assert!(!latexmk(&dir, &compile_args(engine, "a.tex", None)));
+                // The PDF is gone or still the one before, whose link data is the kept one.
+                assert!(std::fs::read(dir.join("a.pdf")).is_ok_and(|now| now == before) || !dir.join("a.pdf").exists());
+                assert!(!dir.join("a.synctex.gz").exists(), "{name}");
+            });
+        }
+    });
+}

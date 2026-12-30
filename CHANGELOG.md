@@ -1,5 +1,35 @@
 # Changes
 
+## 0.3.0 (not released yet)
+
+**OpenIDEA keeps this update off until you review its new permissions** in Settings › Plugins. All four are optional:
+without them, everything from 0.2.0 still works.
+
+### New
+
+- **`.bib` files** have colours, folding and an outline. With TexLab they also have completion, hover, formatting, and
+  warnings for mistakes, duplicate keys and entries that are never cited.
+- **Renaming a key** in a `.bib` file also changes the `\cite`s of the document, while the document is open. When a
+  `.bib` file is open on its own, a notice says so and offers to open the document.
+- **LaTeX: Add arXiv Reference**, in the command palette and in the right-click menu of a `.bib` file: paste a link or
+  number, and the reference that arXiv offers is added at the end of the file. A paper that is already there is shown
+  instead of added again.
+
+### Fixed
+
+- Jumps between source and PDF keep working after a compile that fails so badly that LaTeX deletes its files.
+
+### Permissions
+
+| New, optional | Why |
+| --- | --- |
+| `process:texlab` | OpenIDEA starts TexLab for `.bib` files. High risk: it runs a program on your machine. |
+| `net:arxiv.org` | Gets the reference of a paper you ask for. Only the paper's number is sent. |
+| `editor.read` | Looks whether the paper is already in the open file, and whether a LaTeX file is open. |
+| `editor.write` | Adds the reference to the open file. |
+
+The plugin's own folder now also keeps the link data of the last good PDFs.
+
 ## 0.2.0 (2026-12-29)
 
 No new permission. It includes the fixes planned as 0.1.1, which was never published.

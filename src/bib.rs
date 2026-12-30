@@ -320,7 +320,10 @@ mod tests {
 @article(lùn:2020/a, title = {Luận (văn)}, month = jan)
 "#;
 
-    fn shown(text: &str) -> Vec<(String, String, Vec<(String, String)>, bool)> {
+    type Shown = (String, String, Vec<(String, String)>, bool);
+
+    /// The kind, key and fields of each entry, and whether it is closed.
+    fn shown(text: &str) -> Vec<Shown> {
         let part = |range: &Range<usize>| text[range.clone()].to_owned();
         entries(text)
             .iter()
@@ -458,6 +461,7 @@ mod tests {
             let time = start.elapsed();
             assert!(tokens.len() > 10_000);
             // Generous, as other tests run at the same time.
+            println!("{} bytes in {time:?}", text.len());
             assert!(time.as_millis() < 100, "{time:?}");
         }
     }

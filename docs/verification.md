@@ -1,3 +1,18 @@
+# Verification of 0.3.0
+
+2026-12-29, Windows 11, TeX Live 2024, TexLab 5.26.0. Not tried in OpenIDEA yet.
+
+- **Automated:** 210 Rust tests, 14 runs with real TeX, 1 with the installed TexLab, 1 that asks arXiv, 19 page tests, and
+  the pages in Edge (`npm run check`).
+- **TexLab**, with the document and its `.bib` file open in one server: completion, a rename that changes both files, and
+  the warnings for unused and duplicate entries.
+- **A fatal error** removes the link data with pdfLaTeX, XeLaTeX and LuaLaTeX. All three left the PDF of the last good
+  compile, unchanged. Jumps with the kept link data are tested with a stand-in for OpenIDEA.
+- **Speed:** the colours of a 1 MB `.bib` file take 8 ms natively, and 24 ms when no entry in it is ever closed. Not
+  measured inside OpenIDEA, which drops results after 50 ms.
+- **Not checked:** that OpenIDEA gives `.bib` and `.tex` files one TexLab (read in its source), the permission dialog, and
+  macOS and Linux.
+
 # Verification of 0.2.0
 
 2026-12-29, Windows 11, TeX Live 2024. It includes 0.1.1, which was never published.

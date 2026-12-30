@@ -128,9 +128,17 @@ const program = [
 if (!program) throw new Error("Neither Edge nor Chrome was found. Set BROWSER to one of them.");
 const browser = spawn(
   program,
-  ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${join(work, "profile")}`, "--no-first-run", "about:blank"],
+  // Edge would else start itself once more on some machines, and this process would end without an address.
+  ["--edge-skip-compat-layer-relaunch", "--headless=new", "--remote-debugging-port=0", `--user-data-dir=${join(work, "profile")}`, "--no-first-run", "about:blank"],
   { stdio: ["ignore", "ignore", "pipe"] },
 );
+// A browser or page that hangs would keep the checks waiting for ever.
+setTimeout(() => {
+  console.log("FAIL the checks end in time");
+  browser.kill();
+  process.exit(1);
+}, 100_000).unref();
+
 const address = await new Promise((done) => {
   let said = "";
   browser.stderr.on("data", (data) => {
@@ -635,13 +643,6 @@ async function checkPreviewTools() {
   check("the preview opens with the remembered choice",
     await page.run(`getComputedStyle(document.querySelector(".page canvas")).filter === "none"`));
 }
-
-// A page that hangs would keep the checks waiting for ever.
-setTimeout(() => {
-  console.log("FAIL the checks end in time");
-  browser.kill();
-  process.exit(1);
-}, 100_000).unref();
 
 try {
   const all = await Promise.allSettled([checkTab(), checkPreview(), checkTabTools(), checkPreviewTools(), checkTabClicks(), checkPreviewClicks(), checkNoPdf()]);

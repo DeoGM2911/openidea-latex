@@ -1,7 +1,7 @@
 id = "deogm2911.latex"
 name = "LaTeX Live Preview"
-version = "0.2.0"
-description = "Compiles LaTeX with your installed latexmk and shows the PDF beside the source, updating on every save. Jumps between source and PDF, with search, outline, dark pages and word count."
+version = "0.3.0"
+description = "Compiles LaTeX with your installed latexmk and shows the PDF beside the source, updating on every save. Jumps between source and PDF, with search, outline, dark pages and word count. Edits .bib files and adds arXiv papers to them."
 authors = ["DeoGM2911"]
 homepage = "https://github.com/DeoGM2911/openidea-latex"
 license = "MIT"
@@ -84,6 +84,30 @@ id = "count-words"
 title = "LaTeX: Count Words"
 category = "LaTeX"
 when = "editorLangId == latex"
+
+[[contributes.commands]]
+id = "add-arxiv"
+title = "LaTeX: Add arXiv Reference"
+category = "LaTeX"
+when = "editorLangId == bibtex"
+
+# Buttons of notifications.
+[[contributes.commands]]
+id = "open-document"
+title = "LaTeX: Open Document"
+category = "LaTeX"
+hidden = true
+
+[[contributes.commands]]
+id = "permissions"
+title = "LaTeX: Open Permissions"
+category = "LaTeX"
+hidden = true
+
+[[contributes.menus]]
+menu = "editor.context"
+command = "add-arxiv"
+when = "editorLangId == bibtex"
 
 [[contributes.menus]]
 menu = "customEditor.toolbar"

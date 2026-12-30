@@ -60,7 +60,7 @@ fn is_paper(text: &str) -> bool {
 
 /// The key of the entry in `text` that is the paper `number`, in any version.
 pub fn find(text: &str, number: &str) -> Option<Range<usize>> {
-    bib::entries(text).into_iter().find(|entry| is(entry, text, number)).and_then(|entry| entry.key)
+    bib::entries(text).into_iter().filter(|entry| is(entry, text, number)).find_map(|entry| entry.key)
 }
 
 fn is(entry: &Entry, text: &str, number: &str) -> bool {
@@ -204,6 +204,9 @@ pub mod tests {
         assert!(key("eprint={math/0309136}", "math.GT/0309136").is_some());
         assert!(key("eprint={math.GT/0309136v1}", "math/0309136").is_some());
         assert!(key("eprint={cs/0309136}", "math/0309136").is_none());
+        // An entry whose key is still to be typed does not hide another one.
+        let text = "@misc{, eprint={1706.03762}}\n@misc{b, eprint={1706.03762}}";
+        assert_eq!(find(text, "1706.03762").map(|key| &text[key]), Some("b"));
     }
 
     #[test]

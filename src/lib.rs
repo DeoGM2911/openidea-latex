@@ -6,6 +6,7 @@ pub mod find;
 pub mod jobs;
 mod kept;
 pub mod latexmk;
+mod library;
 pub mod pdf;
 pub mod report;
 pub mod synctex;
@@ -64,6 +65,8 @@ pub struct Main {
     started: u64,
     /// The last place of the cursor in a LaTeX file.
     caret: Option<Caret>,
+    /// The file that had the cursor last.
+    shown: String,
     /// Counts the jumps to the PDF.
     reveals: u64,
     /// The words of each document, and the last save they include.
@@ -148,7 +151,7 @@ impl Plugin for Main {
         }
     }
 
-    fn run_command(&mut self, id: &str, ctx: &Invocation, _arg: Option<&str>) -> Result<Option<String>, Error> {
+    fn run_command(&mut self, id: &str, ctx: &Invocation, arg: Option<&str>) -> Result<Option<String>, Error> {
         match id {
             "compile" => self.compile(&Document::of(ctx)?, true)?,
             "stop" => {
@@ -192,6 +195,10 @@ impl Plugin for Main {
                     count_words(&project, &target).ok_or_else(|| format!("{} can't be read.", file_name(&target)))?;
                 return Ok(Some(words_text(&count)));
             }
+            "add-arxiv" => return library::add(ctx),
+            // Buttons of notifications.
+            "open-document" => host::open_editor(arg.ok_or("no document was named")?, None)?,
+            "permissions" => host::open_permissions()?,
             _ => return Err(format!("unknown command {id}").into()),
         }
         Ok(None)
@@ -214,8 +221,15 @@ impl Plugin for Main {
                     self.stop_where(|target, _| is_inside(target, root));
                 }
                 Event::Other { kind, data } if kind == "caret-moved" => {
-                    let caret = serde_json::from_str(data).ok();
-                    if let Some(caret) = caret.filter(|caret: &Caret| has_extension(&caret.path, &["tex"])) {
+                    let Ok(caret) = serde_json::from_str::<Caret>(data) else { continue };
+                    // The event also comes when another tab is shown; a plugin woken by a file is not told of it.
+                    if self.shown != caret.path {
+                        self.shown.clone_from(&caret.path);
+                        if has_extension(&caret.path, &["bib"]) {
+                            library::notice(&caret.path, seconds());
+                        }
+                    }
+                    if has_extension(&caret.path, &["tex"]) {
                         self.caret = Some(caret);
                     }
                 }
@@ -659,13 +673,20 @@ fn allow_time(sync: &[u8]) -> Option<Task> {
     (sync.len() > LARGE_SYNC).then(|| host::begin_task("Finding the place in the PDF", false))
 }
 
-/// The sync file that LaTeX wrote beside `pdf`, or why there is none to use.
+/// The sync file that LaTeX wrote beside `pdf`, or the kept one of the PDF that is shown, or why there is none to use.
 fn read_sync(project: &Project, pdf: &str) -> Result<Vec<u8>, &'static str> {
     let path = with_extension(pdf, "synctex.gz");
     if project.stat(&path).is_ok_and(|stat| stat.size > MOST_PDF_BYTES) {
         return Err(sync_fault(synctex::Fault::TooLarge));
     }
-    project.read_bytes(&path).map_err(|_| NO_LINK)
+    let links = project.read_bytes(&path).ok().filter(|links| !links.is_empty());
+    links.or_else(|| kept_links(project, pdf)).ok_or(NO_LINK)
+}
+
+/// Only when the kept PDF is the one that is shown.
+fn kept_links(project: &Project, pdf: &str) -> Option<Vec<u8>> {
+    let is_another = |bytes: Vec<u8>| pdf::is_whole(&bytes) && kept::read(pdf).is_none_or(|kept| kept != bytes);
+    if project.read_bytes(pdf).is_ok_and(is_another) { None } else { kept::read_links(pdf) }
 }
 
 /// The words of a document and the files it includes, or none when it can't be read.
@@ -702,6 +723,12 @@ fn thousands(number: u32) -> String {
         text.push(digit);
     }
     text
+}
+
+/// The time, in seconds since 1970.
+fn seconds() -> u64 {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    now.map_or(0, |time| time.as_secs())
 }
 
 fn is_dark() -> bool {
@@ -1758,6 +1785,68 @@ mod tests {
             );
             assert_eq!(told(&mock).pop().as_deref(), Some(expected));
         }
+        assert!(mock.opened_locations().is_empty());
+    }
+
+    #[test]
+    fn a_bibliography_on_its_own_is_told_about_when_it_is_shown() {
+        let (mock, mut main) = (compiled_ide(), Main::default());
+        mock.set_program_state("texlab", ProgramState::Ready);
+        point_at(&mut main, &mock, "/project/a.tex", 2);
+        mock.open_editor("/project/refs.bib", "bibtex", "", &[]);
+        point_at(&mut main, &mock, "/project/refs.bib", 0);
+        point_at(&mut main, &mock, "/project/refs.bib", 1);
+        assert_eq!(mock.notifications().len(), 1);
+        assert_eq!(main.caret.as_ref().unwrap().path, "/project/a.tex");
+        main.run_command("open-document", &mock.invocation(), Some("/project/a.tex")).unwrap();
+        assert_eq!(mock.invocation().editor().unwrap().path(), "/project/a.tex");
+        main.run_command("permissions", &mock.invocation(), None).unwrap();
+        assert_eq!(mock.opened_permissions(), 1);
+    }
+
+    /// Compiles a.tex, which has a PDF, and ends as LaTeX does after a fatal error.
+    fn fail_fatally(main: &mut Main, mock: &MockHost, removes_pdf: bool) {
+        mock.open_editor("/project/a.tex", "latex", DOC, &[]);
+        main.run_command("compile", &mock.invocation(), None).unwrap();
+        if removes_pdf {
+            lose(mock, "/project/a.pdf");
+        }
+        lose(mock, "/project/a.synctex.gz");
+        end(main, mock, 1);
+    }
+
+    #[test]
+    fn jumps_work_after_a_fatal_error() {
+        for removes_pdf in [true, false] {
+            let (mock, mut main) = (compiled_ide(), Main::default());
+            mock.add_file_bytes("/project/a.pdf", PDF);
+            // More than once: what is kept must not be replaced by nothing.
+            for _ in 0..3 {
+                fail_fatally(&mut main, &mock, removes_pdf);
+            }
+            send(&mut main, &mock, jump(95));
+            assert_eq!(mock.opened_locations(), [("/project/a.tex".into(), 2, 0)]);
+            point_at(&mut main, &mock, "/project/a.tex", 2);
+            mock.open_editor("/project/a.tex", "latex", DOC, &[]);
+            assert_eq!(main.run_command("show-in-pdf", &mock.invocation(), None).unwrap(), None);
+        }
+    }
+
+    #[test]
+    fn kept_links_are_only_for_the_kept_pdf() {
+        let (mock, mut main) = (compiled_ide(), Main::default());
+        mock.add_file_bytes("/project/a.pdf", PDF);
+        fail_fatally(&mut main, &mock, true);
+        // Another program wrote a PDF without link data.
+        let other = b"%PDF-1.5 other pages\n%%EOF\n";
+        mock.add_file_bytes("/project/a.pdf", other);
+        send(&mut main, &mock, jump(95));
+        assert_eq!(told(&mock).last().unwrap(), NO_LINK);
+        let before = told(&mock).len();
+        // It is kept from the next compile on, still without links.
+        fail_fatally(&mut main, &mock, true);
+        send(&mut main, &mock, jump(95));
+        assert_eq!(told(&mock)[before..].last().unwrap(), NO_LINK);
         assert!(mock.opened_locations().is_empty());
     }
 

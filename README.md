@@ -12,12 +12,14 @@ An [OpenIDEA](https://github.com/l0ng-ai/openidea) plugin that compiles LaTeX an
 - **Word count** above the preview, or with **LaTeX: Count Words**: text, headings, and captions with footnotes, in all
   the document's files.
 - **Errors** are listed under the preview and marked in the editor. Click one to go to its line. If an error keeps
-  LaTeX from writing a PDF, the preview keeps showing the last good one.
+  LaTeX from writing a PDF, the preview keeps showing the last good one, and jumps keep working on it.
 - **Warnings** that mean the PDF is wrong are listed there too: undefined citations and references, and labels defined
   more than once. Mistakes in a `.bib` file that stop BibTeX or Biber are shown at their line.
 - **PDF files** open in a tab, which refreshes when the file is compiled again.
+- **`.bib` files** have colours, folding, completion, formatting, renaming and warnings. See
+  [Bibliographies](#bibliographies).
 
-Completion and navigation come from TexLab, which OpenIDEA already supports.
+Completion and navigation come from TexLab, which OpenIDEA already supports for `.tex` files.
 
 What is new in each version is in [CHANGELOG.md](CHANGELOG.md).
 
@@ -56,6 +58,18 @@ A file is compiled on its own unless it belongs to a main document. The first of
 2. You chose a file with **LaTeX: Set as Main File** (editor right-click menu). **LaTeX: Clear Main File** undoes it.
 3. The file has no `\documentclass`, and exactly one document in its folder or a parent folder includes it.
 
+## Bibliographies
+
+- **Add an arXiv paper:** right-click in a `.bib` file and choose **Add arXiv Reference**, then paste a link or number
+  such as `1706.03762`. The reference comes from arXiv and is added at the end of the file. It is not saved for you, and
+  one undo removes it. A paper that is already in the file is shown instead.
+- **Rename a key** with OpenIDEA's usual shortcut. The `\cite`s of the document change too.
+- **Keep the document open** while you edit its `.bib` file. TexLab only knows the citations of open documents: without
+  one, every entry looks unused and renaming a key does not change the citations. A notice reminds you, at most every
+  12 hours for each file.
+
+Colours, folding and adding papers work without TexLab.
+
 ## Settings
 
 Settings › Plugins › LaTeX Live Preview: whether saving compiles, and the engine (pdfLaTeX, XeLaTeX or LuaLaTeX).
@@ -67,11 +81,17 @@ Settings › Plugins › LaTeX Live Preview: whether saving compiles, and the en
 | `process:latexmk` | Runs `latexmk` to compile your document. High risk: it runs a program on your machine. |
 | `project.read` | Reads your `.tex` files to find the main document, to count their words, and the log, PDF and SyncTeX file to show them. |
 | `events` | Hears that a file was saved, to compile it again, and where the cursor is, for **Show in PDF**. |
-| `storage` | Remembers the main file you chose, the last errors, your place in each PDF, the last cursor place in a `.tex` file, and dark pages. |
+| `storage` | Remembers when each `.bib` file was last told about, the main file you chose, the last errors, your place in each PDF, the last cursor place in a `.tex` file, and dark pages. |
+| `process:texlab` (optional) | OpenIDEA starts TexLab for `.bib` files. High risk: it runs a program on your machine. |
+| `net:arxiv.org` (optional) | Gets the reference of a paper when you use **Add arXiv Reference**. |
+| `editor.read` (optional) | Looks whether that paper is already in the open `.bib` file, and whether a LaTeX file is open. |
+| `editor.write` (optional) | Adds the reference to the open `.bib` file. |
 
-Copies of the last good PDFs of up to 8 documents are kept in the plugin's own folder, which uninstalling removes.
+Copies of the last good PDFs of up to 8 documents, with their SyncTeX files, are kept in the plugin's own folder, which
+uninstalling removes.
 
-The plugin uses no network. It never turns on TeX's shell escape. A `.latexmkrc` in your project can run code, as with
+The plugin uses the network only for **Add arXiv Reference**: it sends the paper's number to arxiv.org, which also sees
+your computer's address, as with any request. It never turns on TeX's shell escape. A `.latexmkrc` in your project can run code, as with
 `latexmk` itself; OpenIDEA only runs programs in projects you trust.
 
 ## Limits

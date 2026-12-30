@@ -166,6 +166,35 @@ fn linked(main: &str, files: &impl Files) -> Vec<(String, bool)> {
     found
 }
 
+/// The documents among the project's files `tex` that use the bibliography `bib`.
+pub fn users(bib: &str, tex: &[String], files: &impl Files) -> Vec<String> {
+    let uses = |main: &&String| {
+        let names = |part: String| {
+            let text = files.read(&part).unwrap_or_default();
+            text.lines().any(|line| bibliographies(code(line)).any(|name| same(&join(folder(main), &name), bib)))
+        };
+        files.read(main).is_some_and(|text| is_document(&text)) && parts(main, files).into_iter().any(names)
+    };
+    tex.iter().filter(uses).cloned().collect()
+}
+
+/// The `.bib` files that one line of code names.
+fn bibliographies(line: &str) -> impl Iterator<Item = String> {
+    ["\\bibliography", "\\nobibliography", "\\addbibresource"].into_iter().flat_map(move |command| {
+        line.match_indices(command).flat_map(move |(at, _)| {
+            let rest = line[at + command.len()..].trim_start();
+            let options = rest.strip_prefix('[').and_then(|rest| rest.split_once(']'));
+            let group = options.map_or(rest, |(_, rest)| rest.trim_start()).strip_prefix('{');
+            let names = group.and_then(|group| group.split('}').next()).unwrap_or_default();
+            names
+                .split(',')
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(|name| if lower(name).ends_with(".bib") { name.to_owned() } else { format!("{name}.bib") })
+        })
+    })
+}
+
 /// The files one line of code includes.
 fn included(line: &str) -> Vec<String> {
     let mut names = Vec::new();
@@ -229,6 +258,37 @@ mod tests {
         ];
         let found = parts("C:/p/a.tex", &files(&list));
         assert_eq!(found, ["C:/p/a.tex", "C:/p/ch/one.tex", "C:/p/two.tex", "C:/p/three.tex"]);
+    }
+
+    #[test]
+    fn finds_the_document_of_a_bibliography() {
+        let users_of = |text: &str| {
+            let main = main_with(text);
+            let list = [("doc/main.tex", main.as_str()), ("doc/ch.tex", "\\bibliography{../refs}"), ("other.tex", DOC)];
+            let files = files(&list);
+            let tex: Vec<String> = files.0.keys().cloned().collect();
+            users("C:/p/refs.bib", &tex, &files)
+        };
+        for text in [
+            "\\bibliography{../refs}",
+            "\\bibliography{a, ../refs.bib}",
+            "\\nobibliography{../Refs}",
+            "\\addbibresource{../refs.bib}",
+            "\\addbibresource[location=local]{../refs.bib}",
+            "x \\input{ch}",
+        ] {
+            assert_eq!(users_of(text), ["C:/p/doc/main.tex"], "{text}");
+        }
+        for text in [
+            "",
+            "\\bibliography{refs}",
+            "% \\bibliography{../refs}",
+            "\\bibliography{../refs2}",
+            "\\bibliographystyle{../refs}",
+            "\\bibliography",
+        ] {
+            assert!(users_of(text).is_empty(), "{text}");
+        }
     }
 
     #[test]
