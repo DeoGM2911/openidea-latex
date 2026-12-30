@@ -494,7 +494,8 @@ async function checkClicks(name, page, show) {
     await page.until(`!!${found}`);
     await page.run(`${found}.scrollIntoView({ block: "center", inline: "center" })`);
     await pause(300);
-    await page.until(`!document.querySelectorAll(".page")[1].classList.contains("loading")`);
+    // PDF.js hides the text while it draws a page again.
+    await page.until(`(([, page]) => !page.classList.contains("loading") && page.querySelector(".textLayer")?.hidden === false)(document.querySelectorAll(".page"))`);
     return page.run(`(({ x, y, width, height }) => ({ x, y, width, height }))(${found}.getBoundingClientRect())`);
   };
   for (const zoom of ["fitting", "enlarged"]) {
@@ -755,7 +756,9 @@ async function checkPreviewTools() {
 }
 
 try {
-  const all = await Promise.allSettled([checkTab(), checkPreview(), checkTabTools(), checkPreviewTools(), checkTabClicks(), checkPreviewClicks(), checkFollow(), checkNoPdf(), checkTabLinks(), checkPreviewLinks()]);
+  const all = await Promise.allSettled([checkTab(), checkPreview(), checkTabTools(), checkPreviewTools(), checkTabClicks(), checkPreviewClicks(), checkFollow(), checkNoPdf()]);
+  // Not with the others: the more pages draw at once, the less the time of a click is certain.
+  all.push(...(await Promise.allSettled([checkTabLinks(), checkPreviewLinks()])));
   for (const { reason } of all) if (reason) throw reason;
 } catch (error) {
   check("the checks run to their end", false, error.stack);

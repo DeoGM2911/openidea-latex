@@ -1,3 +1,13 @@
+# Verification of 0.4.1
+
+2026-12-30, Windows 11, TeX Live 2024.
+
+- **Automated:** 255 Rust tests, 14 runs with real TeX, 1 with the installed TexLab, 69 page tests, and 132 checks of the
+  pages in Edge. The new ones click a web link, an e-mail link and an address that is only printed, in the preview and in
+  a PDF tab, also twice in a row and with `Enter`.
+- **Not checked:** clicking a link inside OpenIDEA. The tests end where the plugin asks OpenIDEA to open the browser.
+  macOS and Linux were not tried.
+
 # Verification of 0.4.0
 
 2026-12-30, Windows 11, TeX Live 2024, TexLab 5.26.0, KaTeX 0.19.1.

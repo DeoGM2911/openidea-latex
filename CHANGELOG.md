@@ -1,6 +1,6 @@
 # Changes
 
-## Not released yet
+## 0.4.1 (2026-12-30)
 
 No new permission.
 

@@ -1,6 +1,6 @@
 id = "deogm2911.latex"
 name = "LaTeX Live Preview"
-version = "0.4.0"
+version = "0.4.1"
 description = "Compiles LaTeX with your installed latexmk and shows the PDF beside the source, updating on every save. Jumps between source and PDF or follows your cursor, and draws the formula under the mouse. With search, outline, dark pages and word count. Edits .bib files and adds arXiv papers to them."
 authors = ["DeoGM2911"]
 homepage = "https://github.com/DeoGM2911/openidea-latex"
