@@ -1,5 +1,6 @@
 //! LaTeX Live Preview: compiles with the installed `latexmk` and shows the PDF beside the source.
 
+pub mod arxiv;
 pub mod bib;
 pub mod find;
 pub mod jobs;
