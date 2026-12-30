@@ -7,6 +7,7 @@ pub mod jobs;
 mod kept;
 pub mod latexmk;
 mod library;
+pub mod math;
 pub mod pdf;
 pub mod report;
 pub mod synctex;
