@@ -281,7 +281,7 @@ impl Iterator for Numbers<'_> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use flate2::Compression;
     use flate2::write::GzEncoder;
@@ -297,6 +297,11 @@ mod tests {
 
     /// A sync file of C:/p/a.tex (tag 1) and C:/p/ch/one.tex (tag 2). In `records`, `12.5p` is that many points.
     fn pack(records: &str) -> Vec<u8> {
+        pack_in("C:/p", records)
+    }
+
+    /// The same for a.tex and ch/one.tex in the folder `root`.
+    pub(crate) fn pack_in(root: &str, records: &str) -> Vec<u8> {
         let mut content = String::new();
         let mut parts = records.split('p').peekable();
         while let Some(part) = parts.next() {
@@ -311,7 +316,7 @@ mod tests {
             }
         }
         let text = format!(
-            "SyncTeX Version:1\nInput:1:C:/p/./a.tex\nInput:2:C:/p/./ch/one.tex\nOutput:pdf\nMagnification:1000\nUnit:1\n\
+            "SyncTeX Version:1\nInput:1:{root}/./a.tex\nInput:2:{root}/./ch/one.tex\nOutput:pdf\nMagnification:1000\nUnit:1\n\
              X Offset:0\nY Offset:0\nContent:\n!100\n{content}!10\nPostamble:\nCount:9\n!5\nPost scriptum:\n"
         );
         gzip(text.as_bytes())

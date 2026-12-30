@@ -20,7 +20,8 @@ use openidea_plugin::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
-use target::{folder, join, normalize, relative, same, with_extension};
+use target::{Files, folder, join, normalize, relative, same, with_extension};
+use words::Count;
 
 const VIEW: &str = "preview";
 /// The editor of `.pdf` files.
@@ -33,6 +34,13 @@ const TAIL_BYTES: usize = 16 << 10;
 const SHOWN_BYTES: usize = 4096;
 /// The largest file OpenIDEA lets a plugin read.
 const MOST_PDF_BYTES: u64 = 16 << 20;
+/// How long a preview has to answer before it counts as hidden.
+const ANSWER_MS: u32 = 1000;
+/// Starts the name of the timer that waits for that answer.
+const REVEAL: &str = "reveal-";
+const CARET_KEY: &str = "caret";
+const DARK_KEY: &str = "dark";
+const NO_LINK: &str = "This PDF has no link to its source. Compile it here first.";
 
 #[derive(Default)]
 pub struct Main {
@@ -46,6 +54,19 @@ pub struct Main {
     /// The last save each document's compile includes.
     compiled: BTreeMap<String, u64>,
     started: u64,
+    /// The last place of the cursor in a LaTeX file.
+    caret: Option<Caret>,
+    /// Counts the jumps to the PDF.
+    reveals: u64,
+    /// The words of each document, and the last save they include.
+    words: BTreeMap<String, (u64, Option<Count>)>,
+}
+
+/// What OpenIDEA says when the cursor moves. Lines start at 0.
+#[derive(Serialize, Deserialize)]
+struct Caret {
+    path: String,
+    line: u32,
 }
 
 /// A running latexmk.
@@ -106,8 +127,17 @@ fn open_tex(ctx: &Invocation) -> Result<String, Error> {
 
 impl Plugin for Main {
     fn activate(&mut self, _ctx: &Context) -> Result<(), Error> {
+        let caret = host::storage::get(CARET_KEY)?;
+        self.caret = caret.and_then(|text| serde_json::from_str(&text).ok());
         host::subscribe(EventKind::FileSaved)?;
+        host::subscribe(EventKind::CaretMoved)?;
         host::subscribe(EventKind::ProjectClosed)
+    }
+
+    fn deactivate(&mut self) {
+        if let Some(caret) = &self.caret {
+            let _ = host::storage::set(CARET_KEY, &serde_json::to_string(caret).unwrap_or_default());
+        }
     }
 
     fn run_command(&mut self, id: &str, ctx: &Invocation, _arg: Option<&str>) -> Result<Option<String>, Error> {
@@ -147,6 +177,13 @@ impl Plugin for Main {
                 }
                 return Ok(Some(format!("Removed the helper files of {}.", file_name(&document.target))));
             }
+            "show-in-pdf" => return self.show_in_pdf(ctx),
+            "count-words" => {
+                let Document { project, target, .. } = Document::of(ctx)?;
+                let count =
+                    count_words(&project, &target).ok_or_else(|| format!("{} can't be read.", file_name(&target)))?;
+                return Ok(Some(words_text(&count)));
+            }
             _ => return Err(format!("unknown command {id}").into()),
         }
         Ok(None)
@@ -155,6 +192,7 @@ impl Plugin for Main {
     fn handle_events(&mut self, events: &[Event], _ctx: &Invocation) {
         for event in events {
             match event {
+                Event::Timer(id) if id.starts_with(REVEAL) => tell("Show the PDF preview first."),
                 Event::Timer(id) => self.poll(id),
                 Event::FileSaved(path) if has_extension(path, &["tex", "bib", "sty", "cls"]) => {
                     self.save += 1;
@@ -166,6 +204,12 @@ impl Plugin for Main {
                 }
                 Event::ProjectClosed(root) => {
                     self.stop_where(|target, _| is_inside(target, root));
+                }
+                Event::Other { kind, data } if kind == "caret-moved" => {
+                    let caret = serde_json::from_str(data).ok();
+                    if let Some(caret) = caret.filter(|caret: &Caret| has_extension(&caret.path, &["tex"])) {
+                        self.caret = Some(caret);
+                    }
                 }
                 Event::Other { kind, data } if kind == "task-cancelled" => {
                     let id: String = serde_json::from_str(data).unwrap_or_default();
@@ -185,10 +229,33 @@ impl Views for Main {
 
     fn handle(&mut self, view: &str, event: ViewEvent, ctx: &Invocation) -> Result<(), Error> {
         let ViewEvent::Message(message) = event else { return Ok(()) };
-        if view != VIEW {
-            return Ok(());
-        }
         let request: Value = serde_json::from_str(&message).map_err(|e| e.to_string())?;
+        match request["op"].as_str() {
+            Some("jump") => {
+                let pdf = match request["pdf"].as_str() {
+                    Some(pdf) => pdf.to_owned(),
+                    None => ctx.editor().ok_or("no PDF is open")?.path(),
+                };
+                if let Some(message) = open_source(ctx, &normalize(&pdf), &request)? {
+                    tell(&message);
+                }
+                return Ok(());
+            }
+            Some("dark") => {
+                let on = request["on"] == true;
+                let stored = host::storage::set(DARK_KEY, if on { "true" } else { "false" });
+                for view in [VIEW, TAB] {
+                    post_to(view, &json!({"op": "dark", "on": on}));
+                }
+                return stored;
+            }
+            Some("hello") => {
+                post_to(view, &json!({"op": "dark", "on": is_dark()}));
+                return Ok(());
+            }
+            _ if view != VIEW => return Ok(()),
+            _ => {}
+        }
         let text = |key: &str| request[key].as_str().ok_or_else(|| format!("the preview sent no {key}"));
         match text("op")? {
             "goto" => {
@@ -198,6 +265,10 @@ impl Views for Main {
             "view" => {
                 // Stored, because the IDE rebuilds a preview on every tab switch and unloads an idle plugin.
                 return host::storage::set(&view_key(text("pdf")?), &request["view"].to_string());
+            }
+            "revealed" => {
+                host::cancel_schedule(&format!("{REVEAL}{}", request["id"]));
+                return Ok(());
             }
             "load" => return send_pdf(ctx, text("pdf")?, &request["from"]),
             "tab" => {
@@ -218,6 +289,8 @@ impl Views for Main {
         let outdated = self.is_stale(root, target) && host::setting_bool("compileOnSave").unwrap_or(true);
         let compile = match text("op")? {
             "open" => {
+                // Another program may have changed the files.
+                self.words.remove(target);
                 outdated && (self.compiled.contains_key(target) || project.exists(&pdf_path(target)).unwrap_or(false))
             }
             "saved" => outdated,
@@ -248,6 +321,48 @@ impl Main {
         match self.jobs.request(&document.target) {
             Ask::Start => self.start(&document.project, &document.target, by_command),
             Ask::Queued => Ok(()),
+        }
+    }
+
+    /// Marks the cursor's line in the preview, or says why it can't.
+    fn show_in_pdf(&mut self, ctx: &Invocation) -> Result<Option<String>, Error> {
+        let Document { project, target, .. } = Document::of(ctx)?;
+        let open = normalize(&open_tex(ctx)?);
+        let Some(caret) = self.caret.as_ref().filter(|caret| same(&normalize(&caret.path), &open)) else {
+            return Ok(Some("Click in the text first, then try again.".into()));
+        };
+        let area = read_sync(&project, &pdf_path(&target))
+            .and_then(|sync| synctex::area_of(&sync, &open, caret.line + 1).map_err(sync_fault));
+        let area = match area {
+            Ok(Some(area)) => area,
+            Ok(None) => return Ok(Some("Nothing from this line is in the PDF.".into())),
+            Err(message) => return Ok(Some(message.into())),
+        };
+        self.reveals += 1;
+        post(&json!({
+            "op": "reveal",
+            "id": self.reveals,
+            "target": target,
+            "page": area.page,
+            "x": area.x,
+            "y": area.y,
+            "width": area.width,
+            "height": area.height,
+        }));
+        host::schedule(&format!("{REVEAL}{}", self.reveals), ANSWER_MS)?;
+        Ok(None)
+    }
+
+    /// Counted once for each save of a file in the project.
+    fn words(&mut self, project: &Project, target: &str) -> Option<Count> {
+        let save = self.saves.get(&project_key(&project.root().unwrap_or_default())).copied().unwrap_or(0);
+        match self.words.get(target) {
+            Some((counted, words)) if *counted == save => *words,
+            _ => {
+                let words = count_words(project, target);
+                self.words.insert(target.to_owned(), (save, words));
+                words
+            }
         }
     }
 
@@ -415,7 +530,8 @@ impl Main {
     }
 
     /// What a preview of `target` shows.
-    fn state(&self, project: &Project, target: &str) -> Value {
+    fn state(&mut self, project: &Project, target: &str) -> Value {
+        let words = self.words(project, target);
         let pdf = pdf_path(target);
         let outcome = self.outcome(target);
         let status = match outcome.as_ref().map(|outcome| outcome.end) {
@@ -442,8 +558,93 @@ impl Main {
             "problems": outcome.as_ref().map_or(&[][..], |outcome| &outcome.problems),
             "message": outcome.as_ref().and_then(|outcome| outcome.message.as_deref()),
             "view": view,
+            "dark": is_dark(),
+            "words": words,
         })
     }
+}
+
+/// Opens the source of the clicked point, or says why it can't. Where nothing is printed there is nothing to say.
+fn open_source(ctx: &Invocation, pdf: &str, click: &Value) -> Result<Option<String>, Error> {
+    let project = ctx.project().ok_or("Open a project first.")?;
+    let place = |key: &str| click[key].as_f64().ok_or_else(|| format!("the page sent no {key}"));
+    let (page, x, y) = (place("page")? as u32, place("x")?, place("y")?);
+    let spot = read_sync(&project, pdf).and_then(|sync| synctex::source_at(&sync, page, x, y).map_err(sync_fault));
+    let spot = match spot {
+        Ok(Some(spot)) => spot,
+        Ok(None) => return Ok(None),
+        Err(message) => return Ok(Some(message.into())),
+    };
+    let file = if project.exists(&spot.file).unwrap_or(false) {
+        spot.file
+    } else {
+        // Its folder was moved, or has letters that the sync file does not tell.
+        let files = ProjectFiles::new(&project)?;
+        let mut alike = files.tex.iter().filter(|file| synctex::names(&spot.file, &spot.root, file));
+        match (alike.next(), alike.next()) {
+            (Some(file), None) => file.clone(),
+            _ => {
+                let name = file_name(&spot.file);
+                return Ok(Some(format!("This part comes from a file outside the project: {name}.")));
+            }
+        }
+    };
+    host::open_location(&file, spot.line.saturating_sub(1), 0)?;
+    Ok(None)
+}
+
+/// The sync file that LaTeX wrote beside `pdf`, or why there is none to use.
+fn read_sync(project: &Project, pdf: &str) -> Result<Vec<u8>, &'static str> {
+    let path = with_extension(pdf, "synctex.gz");
+    if project.stat(&path).is_ok_and(|stat| stat.size > MOST_PDF_BYTES) {
+        return Err(sync_fault(synctex::Fault::TooLarge));
+    }
+    project.read_bytes(&path).map_err(|_| NO_LINK)
+}
+
+/// The words of a document and the files it includes, or none when it can't be read.
+fn count_words(project: &Project, target: &str) -> Option<Count> {
+    let files = ProjectFiles { project, tex: Vec::new() };
+    let texts: Vec<String> = target::parts(target, &files).iter().filter_map(|path| files.read(path)).collect();
+    let mut count = Count::default();
+    for text in &texts {
+        count += words::count(text);
+    }
+    (!texts.is_empty()).then_some(count)
+}
+
+fn words_text(count: &Count) -> String {
+    let total = count.total();
+    format!(
+        "{} {}: {} in the text, {} in headings, {} in captions and footnotes.",
+        thousands(total),
+        if total == 1 { "word" } else { "words" },
+        thousands(count.text),
+        thousands(count.headings),
+        thousands(count.notes)
+    )
+}
+
+/// `1234` as `1,234`.
+fn thousands(number: u32) -> String {
+    let digits = number.to_string();
+    let mut text = String::new();
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            text.push(',');
+        }
+        text.push(digit);
+    }
+    text
+}
+
+fn is_dark() -> bool {
+    host::storage::get(DARK_KEY).ok().flatten().as_deref() == Some("true")
+}
+
+/// Answers the user where no command can.
+fn tell(message: &str) {
+    host::notify(NotificationLevel::Info, "LaTeX Live Preview", message);
 }
 
 /// Makes sure latexmk may run. OpenIDEA opens its approval prompt only for a command: neither a save nor a button
@@ -590,6 +791,14 @@ fn send_pdf(ctx: &Invocation, pdf: &str, to: &Value) -> Result<(), Error> {
         host::post_view_message(VIEW, &part.to_string())?;
     }
     if parts.is_empty() { refused(format!("{} is empty.", file_name(pdf)), false) } else { Ok(()) }
+}
+
+/// Why a jump can't be made with this sync file.
+fn sync_fault(fault: synctex::Fault) -> &'static str {
+    match fault {
+        synctex::Fault::Damaged => NO_LINK,
+        synctex::Fault::TooLarge => "The link data of this PDF is too large to read.",
+    }
 }
 
 fn too_large(name: &str, size: u64) -> Option<String> {
@@ -1357,6 +1566,262 @@ mod tests {
         mock.add_file("/project/abc.pdf", "");
         send(&mut main, &mock, json!({"op": "tab", "from": "p", "pdf": "/project/abc.pdf"}));
         assert_eq!(mock.invocation().editor().unwrap().path(), "/project/abc.pdf");
+    }
+
+    /// a.tex has line 3 at the top of page 1 and line 5 on page 2; ch/one.tex has line 7 below; then a package.
+    const PAGES: &str = "{1\n(1,3:100p,100p:200p,10p,2p\nx1,3:120p,100p\n)\n(2,7:100p,200p:200p,10p,2p\nx2,7:120p,200p\n)\n\
+        Input:3:/texlive/tex/article.cls\n(3,9:100p,300p:200p,10p,2p\nx3,9:120p,300p\n)\n}1\n\
+        {2\n(1,5:100p,100p:200p,10p,2p\nx1,5:120p,100p\n)\n}2\n";
+
+    /// An IDE with a.tex open, which includes ch/one.tex and is compiled.
+    fn compiled_ide() -> MockHost {
+        let mock = ide();
+        open_document(&mock, "/project/ch/one.tex");
+        open_document(&mock, "/project/a.tex");
+        for (path, text) in [
+            ("/project/ch/one.tex", "\\section{Two words}\nIn the chapter.\\footnote{A note}\n"),
+            ("/project/a.tex", "\\documentclass{article}\n\\begin{document}\nHi\n\\include{ch/one}\n\\end{document}\n"),
+        ] {
+            mock.add_file(path, text);
+            mock.add_file_bytes(path, text.as_bytes());
+        }
+        mock.add_file_bytes("/project/a.synctex.gz", &synctex::tests::pack_in("/project", PAGES));
+        mock
+    }
+
+    fn point_at(main: &mut Main, mock: &MockHost, path: &str, line: u32) {
+        let data = json!({"path": path, "line": line, "col": 0, "settled": true}).to_string();
+        main.handle_events(&[Event::Other { kind: "caret-moved".into(), data }], &mock.invocation());
+    }
+
+    fn show(main: &mut Main, mock: &MockHost) -> Option<String> {
+        main.run_command("show-in-pdf", &mock.invocation(), None).unwrap()
+    }
+
+    fn reveals(mock: &MockHost) -> Vec<Value> {
+        messages(mock).into_iter().filter(|m| m["op"] == "reveal").collect()
+    }
+
+    fn told(mock: &MockHost) -> Vec<String> {
+        mock.notifications().iter().map(|shown| shown.body.clone()).collect()
+    }
+
+    #[test]
+    fn show_in_pdf_sends_the_place_of_the_cursors_line() {
+        let (mock, mut main) = (compiled_ide(), Main::default());
+        point_at(&mut main, &mock, "/project/a.tex", 4);
+        assert_eq!(show(&mut main, &mock), None);
+        let place = &reveals(&mock)[0];
+        assert_eq!((&place["target"], &place["page"]), (&json!("/project/a.tex"), &json!(2)));
+        let near = |key: &str, wanted: f64| (place[key].as_f64().unwrap() - wanted).abs() < 0.1;
+        assert!(near("x", 120.0) && near("y", 90.0) && near("width", 180.0) && near("height", 12.0), "{place}");
+        point_at(&mut main, &mock, "/project/a.tex", 2);
+        show(&mut main, &mock);
+        assert_ne!(reveals(&mock)[1]["id"], place["id"]);
+    }
+
+    #[test]
+    fn a_chapter_is_shown_in_its_documents_pdf() {
+        let (mock, mut main) = (compiled_ide(), Main::default());
+        mock.open_editor("/project/ch/one.tex", "latex", "", &[]);
+        point_at(&mut main, &mock, "/project/ch/one.tex", 0);
+        assert_eq!(show(&mut main, &mock), None);
+        let place = &reveals(&mock)[0];
+        assert_eq!((&place["target"], &place["page"]), (&json!("/project/a.tex"), &json!(1)));
+        assert!((place["y"].as_f64().unwrap() - 190.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn a_pdf_in_another_folder_has_its_sync_data_there() {
+        let (mock, mut main) = (compiled_ide(), Main::default());
+        mock.add_file_bytes("/project/a.synctex.gz", b"");
+        mock.add_file_bytes("/project/out/a.synctex.gz", &synctex::tests::pack_in("/project", PAGES));
+        host::storage::set("out:/project/a.tex", &json!({"pdf": "out", "log": ""}).to_string()).unwrap();
+        point_at(&mut main, &mock, "/project/a.tex", 2);
+        assert_eq!(show(&mut main, &mock), None);
+        assert_eq!(reveals(&mock).len(), 1);
+    }
+
+    const NO_CURSOR: &str = "Click in the text first, then try again.";
+
+    #[test]
+    fn without_a_cursor_it_says_where_to_click() {
+        let (mock, mut main) = (compiled_ide(), Main::default());
+        assert_eq!(show(&mut main, &mock).as_deref(), Some(NO_CURSOR));
+        assert!(reveals(&mock).is_empty() && mock.timers().is_empty());
+    }
+
+    #[test]
+    fn a_cursor_in_another_file_is_not_used() {
+        let (mock, mut main) = (compiled_ide(), Main::default());
+        point_at(&mut main, &mock, "/project/ch/one.tex", 6);
+        assert_eq!(show(&mut main, &mock).as_deref(), Some(NO_CURSOR));
+        // A file of another kind does not replace the last place in a LaTeX file.
+        point_at(&mut main, &mock, "/project/a.tex", 2);
+        point_at(&mut main, &mock, "/project/refs.bib", 8);
+        assert_eq!(show(&mut main, &mock), None);
+    }
+
+    #[test]
+    fn the_cursor_outlives_the_plugin() {
+        let (mock, mut main) = (compiled_ide(), Main::default());
+        main.activate(&mock.context("deogm2911.latex")).unwrap();
+        assert!(mock.subscriptions().contains(&EventKind::CaretMoved));
+        point_at(&mut main, &mock, "/project/a.tex", 4);
+        main.deactivate();
+        let mut main = Main::default();
+        main.activate(&mock.context("deogm2911.latex")).unwrap();
+        assert_eq!(show(&mut main, &mock), None);
+        assert_eq!(reveals(&mock)[0]["page"], 2);
+    }
+
+    #[test]
+    fn a_pdf_without_sync_data_is_explained() {
+        let (mock, mut main) = (compiled_ide(), Main::default());
+        point_at(&mut main, &mock, "/project/a.tex", 2);
+        let whole = synctex::tests::pack_in("/project", PAGES);
+        for data in [&b""[..], b"not gzip", &whole[..whole.len() / 2]] {
+            mock.add_file_bytes("/project/a.synctex.gz", data);
+            let expected = "This PDF has no link to its source. Compile it here first.";
+            assert_eq!(show(&mut main, &mock).as_deref(), Some(expected));
+            send(
+                &mut main,
+                &mock,
+                json!({"op": "jump", "from": "p", "pdf": "/project/a.pdf", "page": 1, "x": 150, "y": 95}),
+            );
+            assert_eq!(told(&mock).pop().as_deref(), Some(expected));
+        }
+        assert!(mock.opened_locations().is_empty());
+    }
+
+    #[test]
+    fn link_data_that_is_too_large_is_explained() {
+        assert_eq!(sync_fault(synctex::Fault::TooLarge), "The link data of this PDF is too large to read.");
+        let (mock, mut main) = (compiled_ide(), Main::default());
+        mock.add_file("/project/a.synctex.gz", &" ".repeat(MOST_PDF_BYTES as usize + 1));
+        point_at(&mut main, &mock, "/project/a.tex", 2);
+        assert_eq!(show(&mut main, &mock).as_deref(), Some("The link data of this PDF is too large to read."));
+    }
+
+    #[test]
+    fn a_line_after_the_last_text_is_explained() {
+        let (mock, mut main) = (compiled_ide(), Main::default());
+        point_at(&mut main, &mock, "/project/a.tex", 5);
+        assert_eq!(show(&mut main, &mock).as_deref(), Some("Nothing from this line is in the PDF."));
+    }
+
+    #[test]
+    fn a_hidden_preview_is_explained_and_an_answered_one_is_not() {
+        let (mock, mut main) = (compiled_ide(), Main::default());
+        point_at(&mut main, &mock, "/project/a.tex", 2);
+        show(&mut main, &mock);
+        assert_eq!(mock.timers().values().copied().collect::<Vec<_>>(), [1000]);
+        send(&mut main, &mock, json!({"op": "revealed", "from": "p", "id": reveals(&mock)[0]["id"]}));
+        assert!(mock.timers().is_empty() && told(&mock).is_empty());
+        show(&mut main, &mock);
+        let timer = mock.timers().into_keys().next().unwrap();
+        fire(&mut main, &mock, &timer);
+        assert_eq!(told(&mock), ["Show the PDF preview first."]);
+    }
+
+    fn jump(y: u32) -> Value {
+        json!({"op": "jump", "from": "p", "pdf": "/project/a.pdf", "page": 1, "x": 150, "y": y})
+    }
+
+    #[test]
+    fn a_double_click_opens_the_included_file() {
+        let (mock, mut main) = (compiled_ide(), Main::default());
+        send(&mut main, &mock, jump(95));
+        send(&mut main, &mock, jump(195));
+        assert_eq!(mock.opened_locations(), [("/project/a.tex".into(), 2, 0), ("/project/ch/one.tex".into(), 6, 0)]);
+        assert!(told(&mock).is_empty());
+        // Beside the text there is nothing to open.
+        send(&mut main, &mock, jump(600));
+        assert_eq!((mock.opened_locations().len(), told(&mock).len()), (2, 0));
+    }
+
+    #[test]
+    fn a_project_that_was_moved_opens_its_own_file() {
+        let (mock, mut main) = (compiled_ide(), Main::default());
+        mock.add_file_bytes("/project/a.synctex.gz", &synctex::tests::pack_in("/before/project", PAGES));
+        send(&mut main, &mock, jump(195));
+        assert_eq!(mock.opened_locations(), [("/project/ch/one.tex".into(), 6, 0)]);
+    }
+
+    #[test]
+    fn a_double_click_in_a_pdf_tab_works_too() {
+        let (mock, mut main) = (compiled_ide(), Main::default());
+        mock.open_editor("/project/a.pdf", "pdf", "", &[]);
+        let click = json!({"op": "jump", "from": "p", "page": 2, "x": 150, "y": 95}).to_string();
+        main.handle(TAB, ViewEvent::Message(click), &mock.invocation()).unwrap();
+        assert_eq!(mock.opened_locations(), [("/project/a.tex".into(), 4, 0)]);
+    }
+
+    #[test]
+    fn a_place_in_a_package_is_explained() {
+        let (mock, mut main) = (compiled_ide(), Main::default());
+        send(&mut main, &mock, jump(295));
+        assert_eq!(told(&mock), ["This part comes from a file outside the project: article.cls."]);
+        assert!(mock.opened_locations().is_empty());
+    }
+
+    #[test]
+    fn dark_pages_are_remembered_and_reach_both_views() {
+        let (mock, mut main) = (ide(), Main::default());
+        send(&mut main, &mock, json!({"op": "open", "from": "p"}));
+        assert_eq!(last_state(&mock)["dark"], false);
+        let tab = |main: &mut Main, message: Value| {
+            main.handle(TAB, ViewEvent::Message(message.to_string()), &mock.invocation()).unwrap();
+        };
+        tab(&mut main, json!({"op": "dark", "on": true}));
+        let dark = json!({"op": "dark", "on": true});
+        assert_eq!(messages(&mock).pop().as_ref(), Some(&dark));
+        assert_eq!(messages_to(&mock, TAB).pop().as_ref(), Some(&dark));
+
+        let mut main = Main::default();
+        tab(&mut main, json!({"op": "hello"}));
+        assert_eq!(messages_to(&mock, TAB), [dark.clone(), dark]);
+        send(&mut main, &mock, json!({"op": "open", "from": "p"}));
+        assert_eq!(last_state(&mock)["dark"], true);
+        send(&mut main, &mock, json!({"op": "dark", "from": "p", "on": false}));
+        assert_eq!(messages_to(&mock, TAB).pop(), Some(json!({"op": "dark", "on": false})));
+        send(&mut main, &mock, json!({"op": "open", "from": "p"}));
+        assert_eq!(last_state(&mock)["dark"], false);
+    }
+
+    #[test]
+    fn the_state_has_the_words_of_all_files() {
+        let (mock, mut main) = (compiled_ide(), Main::default());
+        send(&mut main, &mock, json!({"op": "open", "from": "p"}));
+        assert_eq!(last_state(&mock)["words"], json!({"text": 4, "headings": 2, "notes": 2}));
+    }
+
+    #[test]
+    fn words_are_counted_again_after_a_save() {
+        let (mock, mut main) = (compiled_ide(), Main::default());
+        mock.set_setting("compileOnSave", "false");
+        send(&mut main, &mock, json!({"op": "open", "from": "p"}));
+        mock.add_file_bytes("/project/ch/one.tex", b"One.");
+        send(&mut main, &mock, json!({"op": "stop", "from": "p"}));
+        assert_eq!(last_state(&mock)["words"]["text"], 4, "nothing was saved");
+        save(&mut main, &mock, "/project/ch/one.tex");
+        answer_save(&mut main, &mock);
+        assert_eq!(last_state(&mock)["words"], json!({"text": 2, "headings": 0, "notes": 0}));
+        // Another program can change a file as well.
+        mock.add_file_bytes("/project/ch/one.tex", b"One two.");
+        send(&mut main, &mock, json!({"op": "open", "from": "q"}));
+        assert_eq!(last_state(&mock)["words"]["text"], 3);
+    }
+
+    #[test]
+    fn count_words_says_the_parts() {
+        let (mock, mut main) = (compiled_ide(), Main::default());
+        let text = format!("\\section{{{}}}{}\\footnote{{{}}}", "a ".repeat(34), "b ".repeat(1099), "c ".repeat(100));
+        mock.add_file_bytes("/project/ch/one.tex", text.as_bytes());
+        let mut said = || main.run_command("count-words", &mock.invocation(), None).unwrap().unwrap();
+        assert_eq!(said(), "1,234 words: 1,100 in the text, 34 in headings, 100 in captions and footnotes.");
+        mock.add_file_bytes("/project/ch/one.tex", b"");
+        assert_eq!(said(), "1 word: 1 in the text, 0 in headings, 0 in captions and footnotes.");
     }
 
     #[test]

@@ -61,10 +61,33 @@ title = "LaTeX: Clean Helper Files"
 category = "LaTeX"
 when = "editorLangId == latex"
 
+[[contributes.commands]]
+id = "show-in-pdf"
+title = "LaTeX: Show in PDF"
+category = "LaTeX"
+when = "editorLangId == latex"
+icon = "search"
+
+[[contributes.commands]]
+id = "count-words"
+title = "LaTeX: Count Words"
+category = "LaTeX"
+when = "editorLangId == latex"
+
 [[contributes.menus]]
 menu = "customEditor.toolbar"
 view = "preview"
 command = "compile"
+
+[[contributes.menus]]
+menu = "customEditor.toolbar"
+view = "preview"
+command = "show-in-pdf"
+
+[[contributes.menus]]
+menu = "editor.context"
+command = "show-in-pdf"
+when = "editorLangId == latex"
 
 [[contributes.menus]]
 menu = "editor.context"
@@ -97,6 +120,10 @@ key = "Ctrl+Alt+Shift+D"
 [[contributes.keymaps]]
 command = "clean"
 key = "Ctrl+Alt+Shift+F"
+
+[[contributes.keymaps]]
+command = "show-in-pdf"
+key = "Ctrl+Alt+G"
 
 [contributes.settings]
 schema = "settings.schema.json"
