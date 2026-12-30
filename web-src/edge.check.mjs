@@ -12,7 +12,17 @@ import { promisify } from "node:util";
 const web = fileURLToPath(new URL("../web/", import.meta.url));
 const work = await mkdtemp(join(tmpdir(), "latex-pages-"));
 
+/** Five pages with an outline, "luận" twice on page 2 and once on page 4, and characters that mean something in a search pattern. */
+const paper = (added) => String.raw`\documentclass{article}\usepackage[T5]{fontenc}\usepackage[utf8]{inputenc}
+\usepackage{hyperref}\begin{document}
+\section{First}\label{first} Văn f(x[1]\textbackslash{} *y\newpage
+\section{Second}\subsection{Inner} The word Luận and luận again, and Section~\ref{first}.\newpage
+Three\newpage
+\section{Third} A last luận here.\newpage
+${added}\end{document}`;
 const documents = {
+  paper: paper("Five"),
+  longer: paper(String.raw`\section{Fourth} Five and more`),
   short: String.raw`\documentclass{article}\begin{document}Hi\end{document}`,
   long: String.raw`\documentclass{article}\begin{document}1\newpage 2\newpage 3\newpage 4\newpage 5\end{document}`,
 };
@@ -155,6 +165,9 @@ function call(method, params = {}, sessionId = undefined) {
   });
 }
 
+/** With SHOTS=<folder>, pictures of the pages are kept there. */
+const shots = process.env.SHOTS;
+
 let failures = 0;
 function check(what, passed, seen = "") {
   console.log(passed ? "ok  " : "FAIL", what, passed ? "" : JSON.stringify(seen));
@@ -171,7 +184,7 @@ async function open(file, width = 900) {
   const { sessionId } = await call("Target.attachToTarget", { targetId, flatten: true });
   const ask = (method, params) => call(method, params, sessionId);
   await Promise.all(["Runtime.enable", "Log.enable", "Page.enable"].map((method) => ask(method)));
-  await ask("Emulation.setDeviceMetricsOverride", { width, height: 700, deviceScaleFactor: 1, mobile: false });
+  await ask("Emulation.setFocusEmulationEnabled", { enabled: true });
   await ask("Page.navigate", { url: `${origin}/${file}` });
   const page = {
     ask,
@@ -189,8 +202,29 @@ async function open(file, width = 900) {
       }
       return false;
     },
+    /** Presses a key such as "Enter", "Shift+Enter" or "Control+f". */
+    async press(name) {
+      const parts = name.split("+");
+      const key = parts.pop();
+      const modifiers = parts.reduce((sum, part) => sum + { Alt: 1, Control: 2, Meta: 4, Shift: 8 }[part], 0);
+      const code = key.length === 1 ? `Key${key.toUpperCase()}` : key;
+      const windowsVirtualKeyCode = { Enter: 13, Escape: 27 }[key] ?? key.toUpperCase().charCodeAt(0);
+      const event = { key, code, modifiers, windowsVirtualKeyCode };
+      await ask("Input.dispatchKeyEvent", { type: "rawKeyDown", ...event });
+      await ask("Input.dispatchKeyEvent", { type: "keyUp", ...event });
+    },
+    async shoot(name) {
+      if (!shots) return;
+      const { data } = await ask("Page.captureScreenshot");
+      await writeFile(join(shots, `${name}.png`), data, "base64");
+    },
+    async resize(width) {
+      await ask("Emulation.setDeviceMetricsOverride", { width, height: 700, deviceScaleFactor: 1, mobile: false });
+    },
+    type: (text) => ask("Input.insertText", { text }),
     text: (selector) => page.run(`document.querySelector(${JSON.stringify(selector)}).textContent`),
   };
+  await page.resize(width);
   await page.until("!!window.stand?.sent");
   return page;
 }
@@ -272,8 +306,144 @@ async function checkPreview() {
   check("the preview shows its PDF", await page.until(shows(5)));
 }
 
+/** Search, outline and dark pages, which both pages have. `show` puts a PDF of five pages on screen. */
+async function checkTools(name, page, show) {
+  const say = (what) => `${name}: ${what}`;
+  const count = `document.querySelector("#find-count").textContent`;
+  const marks = `document.querySelectorAll(".textLayer .highlight").length`;
+  const search = async (text) => {
+    await page.press("Control+f");
+    await page.type(text);
+  };
+  await show("paper");
+
+  await search("luan");
+  check(say("a search ignores accents and case"), await page.until(`${count} === "1 of 3"`), await page.run(count));
+  check(say("what was found is marked"), await page.until(`${marks} > 0`));
+  await page.press("Enter");
+  check(say("Enter goes to the next one"), await page.until(`${count} === "2 of 3"`), await page.run(count));
+  const inView = `(() => {
+    const found = document.querySelector(".textLayer .highlight.selected")?.getBoundingClientRect();
+    const around = document.querySelector(".slot").getBoundingClientRect();
+    return !!found && found.top >= around.top && found.bottom <= around.bottom;
+  })()`;
+  check(say("the one found is in view"), await page.until(inView));
+
+  await page.run(`${scrollTop} += 60`);
+  await pause(300);
+  const top = await page.run(scrollTop);
+  await show("longer");
+  const kept = (await page.until(`${count} === "2 of 3" && ${marks} > 0`)) && (await pause(SETTLED), true);
+  const after = await page.run(scrollTop);
+  check(say("a refresh keeps the search"), kept, await page.run(count));
+  check(say("a refresh during a search keeps the place"), Math.abs(after - top) < 3, [top, after]);
+
+  await search("nowhere");
+  check(say("nothing found is said"), await page.until(`${count} === "No results"`), await page.run(count));
+  await search("luận");
+  check(say("a search starts at the page on screen"), await page.until(`${count} === "1 of 3"`), await page.run(count));
+  await page.press("Shift+Enter");
+  check(say("Shift+Enter goes back, around the end"), await page.until(`${count} === "3 of 3"`), await page.run(count));
+  for (const text of ["f(x", "x[1]", "\\", "*y"]) {
+    await search(text);
+    check(say(`"${text}" is searched as it is`), await page.until(`${count} === "1 of 1"`), await page.run(count));
+  }
+  await page.press("Escape");
+  const closed = `document.getElementById("find").hidden && ${marks} === 0`;
+  check(say("Esc closes the search and removes the marks"), await page.until(closed));
+  check(say("Esc gives the PDF the focus"), await page.run(`!!document.activeElement.closest(".slot")`));
+
+  await show("paper");
+  // Halfway down page 3, as a part of the page: the pages get narrower beside the outline.
+  const third = `document.querySelectorAll(".page")[2]`;
+  await page.run(`${scrollTop} = ${third}.offsetTop + ${third}.offsetHeight / 2`);
+  await pause(300);
+  const part = `(${scrollTop} - ${third}.offsetTop) / ${third}.offsetHeight`;
+  await page.run(`window.wide = ${third}.offsetWidth; document.querySelector("[data-tool=outline]").click()`);
+  await page.until(`${third}.offsetWidth < wide`);
+  await pause(300);
+  check(say("the outline does not move the PDF"), Math.abs((await page.run(part)) - 0.5) < 0.01, await page.run(part));
+  const titles = `[...document.querySelectorAll("#outline button")].map((item) => item.textContent).join("|")`;
+  await page.until(`${titles} !== ""`);
+  const listed = await page.run(titles);
+  check(say("the outline lists the headings"), listed === "1 First|2 Second|2.1 Inner|3 Third" ||
+    listed === "First|Second|Inner|Third", listed);
+  const nested = await page.run(`document.querySelectorAll("#outline ul ul button").length`);
+  check(say("the outline is nested"), nested === 1, nested);
+  await page.run(`[...document.querySelectorAll("#outline button")].at(-1).click()`);
+  const place = `document.querySelector("[data-control=place]").textContent`;
+  check(say("a heading goes to its page"), await page.until(`${place} === "4 / 5"`), await page.run(place));
+  await show("longer");
+  check(say("the outline stays open and is new after a refresh"), await page.until(`${titles}.endsWith("Fourth")`));
+  await show("long");
+  const none = "This PDF has no outline. LaTeX adds one when the document uses the hyperref package.";
+  check(say("a PDF without an outline is explained"),
+    await page.until(`document.getElementById("outline").textContent.trim() === ${JSON.stringify(none)}`));
+  await page.run(`document.querySelector("[data-tool=outline]").click()`);
+  check(say("the outline closes"), await page.run(`document.getElementById("outline").hidden`));
+
+  if (shots) {
+    await show("longer");
+    await page.run(`document.querySelector("[data-tool=outline]").click()`);
+    await search("luan");
+    await page.until(`${marks} > 0`);
+    for (const dark of [false, true]) {
+      await page.run(`stand.say({ op: "dark", on: ${dark} })`);
+      for (const width of [900, 400]) {
+        await page.resize(width);
+        await pause(SETTLED);
+        await page.press("Enter");
+        await pause(SETTLED);
+        await page.shoot(`${name}-${width}-${dark ? "dark" : "light"}`);
+      }
+    }
+    await page.resize(900);
+    await page.run(`stand.say({ op: "dark", on: false })`);
+  }
+
+  await page.run(`document.querySelector("[data-tool=dark]").click()`);
+  const sent = await page.run("stand.sent.at(-1)");
+  check(say("the dark button is remembered"), sent.op === "dark" && sent.on === true, sent);
+  const filter = `getComputedStyle(document.querySelector(".page canvas")).filter`;
+  check(say("the pages are dark"), await page.until(`${filter}.includes("invert")`), await page.run(filter));
+  await page.run(`stand.say({ op: "dark", on: false })`);
+  check(say("the plugin turns them light"), await page.until(`${filter} === "none"`), await page.run(filter));
+  await page.run(`stand.say({ op: "dark", on: true })`);
+  check(say("the plugin turns them dark"), await page.until(`${filter}.includes("invert")`), await page.run(filter));
+}
+
+async function checkTabTools() {
+  const page = await open("pdf.html");
+  await page.until("stand.ready()");
+  check("the tab asks whether pages are dark", await page.run(`stand.sent.some((message) => message.op === "hello")`));
+  await checkTools("tab", page, async (name) => {
+    await page.run(`window.old = document.querySelector(".slot"); stand.file = "/pdf/${name}.pdf"; stand.change()`);
+    await page.until(`document.querySelector(".slot") !== old && ${shows(5)}`);
+  });
+}
+
+async function checkPreviewTools() {
+  const page = await open("preview.html");
+  await page.until("stand.sent.length > 0");
+  const words = { text: 1100, headings: 34, notes: 100 };
+  await checkTools("preview", page, async (name) => {
+    await page.run(`window.old = document.querySelector(".slot"); stand.file = "/pdf/${name}.pdf";
+      stand.state({ hasPdf: true, status: "running" }); stand.state({ hasPdf: true, words: ${JSON.stringify(words)} })`);
+    await page.until(`document.querySelector(".slot") !== old && ${shows(5)}`);
+  });
+  const label = await page.run(`[document.getElementById("words").textContent, document.getElementById("words").title]`);
+  check("the words are counted", label[0] === "1,234 words", label);
+  check("the words are split", label[1] === "Text 1,100 · Headings 34 · Captions and footnotes 100", label);
+  await page.run(`stand.state({ hasPdf: true, words: null, dark: true })`);
+  check("words that can't be counted are not shown", await page.run(`document.getElementById("words").hidden`));
+  await page.run(`stand.state({ hasPdf: true, dark: false })`);
+  check("the preview opens with the remembered choice",
+    await page.run(`getComputedStyle(document.querySelector(".page canvas")).filter === "none"`));
+}
+
 try {
-  await Promise.all([checkTab(), checkPreview()]);
+  const all = await Promise.allSettled([checkTab(), checkPreview(), checkTabTools(), checkPreviewTools()]);
+  for (const { reason } of all) if (reason) throw reason;
 } catch (error) {
   check("the checks run to their end", false, error.stack);
 }

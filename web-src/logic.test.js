@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { isUnsaved, isWhole, keyCommand, Parts, restore, statusText } from "./logic.js";
+import { findText, isFindKey, isUnsaved, isWhole, keyCommand, Parts, restore, statusText, wordsText } from "./logic.js";
 
 const part = (index, count, text, pdf = "a.pdf") => ({ pdf, index, count, data: btoa(text) });
 const text = (bytes) => new TextDecoder().decode(bytes);
@@ -109,4 +109,32 @@ test("a PDF that is still being written is not whole", () => {
   assert.equal(isWhole(file("%PDF-1.5 ... startxref\n9\n%%EOF\n")), true);
   assert.equal(isWhole(file("%PDF-1.5 ...")), false);
   assert.equal(isWhole(file("")), false);
+});
+
+test("the search says where it is", () => {
+  const found = (more) => findText({ query: "a", current: 0, total: 0, pending: false, ...more });
+  assert.equal(found({ current: 2, total: 17 }), "2 of 17");
+  assert.equal(found({ current: 1, total: 1 }), "1 of 1");
+  assert.equal(found({}), "No results");
+  assert.equal(found({ pending: true }), "");
+  assert.equal(found({ query: "" }), "");
+});
+
+test("words are shown with their parts", () => {
+  assert.deepEqual(wordsText({ text: 1100, headings: 34, notes: 100 }), {
+    label: "1,234 words",
+    title: "Text 1,100 · Headings 34 · Captions and footnotes 100",
+  });
+  assert.equal(wordsText({ text: 1, headings: 0, notes: 0 }).label, "1 word");
+  assert.equal(wordsText({ text: 0, headings: 0, notes: 0 }).label, "0 words");
+  assert.equal(wordsText(null), null);
+});
+
+test("the search opens with the system's usual key", () => {
+  const key = (more) => ({ code: "KeyF", ctrlKey: false, altKey: false, shiftKey: false, metaKey: false, ...more });
+  assert.equal(isFindKey(key({ ctrlKey: true }), false), true);
+  assert.equal(isFindKey(key({ metaKey: true }), true), true);
+  assert.equal(isFindKey(key({ ctrlKey: true }), true), false);
+  assert.equal(isFindKey(key({ ctrlKey: true, altKey: true }), false), false);
+  assert.equal(isFindKey(key({}), false), false);
 });

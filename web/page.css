@@ -3,7 +3,9 @@ body { display: flex; flex-direction: column; color: var(--openidea-fg); font: v
 [hidden] { display: none !important; }
 header { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 3px 8px; border-bottom: 1px solid var(--openidea-border); }
 #name { font-weight: 600; margin-right: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#status { margin-left: auto; padding-right: 6px; color: var(--openidea-fg-muted); }
+#words { margin-left: auto; padding-right: 6px; color: var(--openidea-fg-muted); font-variant-numeric: tabular-nums; }
+#words[hidden] + #status { margin-left: auto; }
+#status { padding-right: 6px; color: var(--openidea-fg-muted); }
 #status[data-status="failed"] { color: var(--openidea-danger); }
 [data-control="place"], [data-control="scale"] { min-width: 44px; text-align: center; font-variant-numeric: tabular-nums; }
 
@@ -12,13 +14,34 @@ button:focus-visible { outline: 2px solid var(--openidea-focus-ring); outline-of
 button:disabled { color: var(--openidea-fg-faint, var(--openidea-fg-muted)); }
 header button { min-width: 26px; height: var(--openidea-h-control, 26px); padding: 0 6px; background: transparent; }
 header button:hover:enabled { background: var(--openidea-bg-toolbar-hover, var(--openidea-bg-hover)); }
+header button[aria-pressed="true"] { background: var(--openidea-bg-active, var(--openidea-bg-hover)); }
+header svg { display: block; margin: auto; }
 .primary { height: var(--openidea-h-button, 28px); padding: 0 14px; color: var(--openidea-fg-button-primary, var(--openidea-fg-on-accent)); background: var(--openidea-bg-button-primary, var(--openidea-accent)); }
 
 #unsaved { padding: 6px 12px; border-bottom: 1px solid var(--openidea-border); color: var(--openidea-fg-muted); }
 #unsaved kbd { font: inherit; font-weight: 600; color: var(--openidea-fg); }
 
-#pages { position: relative; flex: 1; min-height: 0; background: var(--openidea-bg-elevated); }
+#find { display: flex; align-items: center; gap: 4px; padding: 3px 8px; border-bottom: 1px solid var(--openidea-border); }
+#find input { flex: 0 1 220px; min-width: 60px; height: var(--openidea-h-control, 26px); box-sizing: border-box; padding: 0 8px; font: inherit; color: inherit; background: var(--openidea-bg-input, var(--openidea-bg)); border: 1px solid var(--openidea-border); border-radius: var(--openidea-radius-control, 4px); }
+#find input:focus { outline: 2px solid var(--openidea-focus-ring); outline-offset: -1px; }
+#find-count { min-width: 64px; color: var(--openidea-fg-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+#find button { min-width: 26px; height: var(--openidea-h-control, 26px); padding: 0 6px; background: transparent; }
+#find button:hover { background: var(--openidea-bg-toolbar-hover, var(--openidea-bg-hover)); }
+
+#view { flex: 1; display: flex; min-height: 0; }
+#outline { flex: 0 0 min(260px, 45%); box-sizing: border-box; overflow: auto; padding: 6px 0; border-right: 1px solid var(--openidea-border); }
+#outline ul { margin: 0; padding: 0 0 0 12px; list-style: none; }
+#outline > ul { padding-left: 0; }
+#outline button { display: block; width: 100%; padding: 3px 12px; text-align: left; background: transparent; border-radius: 0; overflow-wrap: anywhere; }
+#outline button:hover { background: var(--openidea-bg-hover); }
+#outline p { margin: 8px 12px; color: var(--openidea-fg-muted); }
+
+#pages { position: relative; flex: 1; min-width: 0; background: var(--openidea-bg-elevated); }
 .slot { position: absolute; inset: 0; overflow: auto; outline: none; }
+/* Lightness is reversed and hues stay. Only the drawing: marks on top keep their colours. */
+.dark .pdfViewer { --page-bg-color: #000; }
+.dark .page canvas { filter: invert(1) hue-rotate(180deg); }
+.dark .textLayer .highlight { --highlight-bg-color: rgb(255 90 240 / 0.4); --highlight-selected-bg-color: rgb(90 255 90 / 0.45); }
 .note { padding: 24px 16px; text-align: center; }
 .note p { margin: 0 0 12px; }
 

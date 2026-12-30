@@ -1,9 +1,12 @@
 import { connectControls } from "./controls.js";
 import { isWhole } from "./logic.js";
+import { connectTools } from "./tools.js";
 import { createViewer, explain } from "./viewer.js";
 
 const viewer = createViewer(document.getElementById("pages"));
 connectControls(document.querySelector("header"), viewer);
+const send = (message) => openidea.postMessage(JSON.stringify(message));
+const tools = connectTools(document.querySelector("header"), viewer, { onDark: (on) => send({ op: "dark", on }) });
 
 let shown = null;
 const same = (a, b) => a?.length === b.length && b.every((byte, i) => byte === a[i]);
@@ -11,6 +14,7 @@ const same = (a, b) => a?.length === b.length && b.every((byte, i) => byte === a
 async function show(bytes) {
   await viewer.show(bytes.slice(), viewer.position());
   shown = bytes;
+  tools.refresh();
   document.getElementById("notice").hidden = true;
 }
 
@@ -36,7 +40,9 @@ const { name } = await openidea.document.get();
 openidea.onMessage((text) => {
   const message = JSON.parse(text);
   if (message.op === "compiled" && message.name.toLowerCase() === name?.toLowerCase()) changed();
+  if (message.op === "dark") tools.setDark(message.on);
 });
+send({ op: "hello" });
 
 try {
   await show(new Uint8Array(await openidea.document.bytes()));

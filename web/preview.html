@@ -13,6 +13,7 @@
   <span data-control="scale"></span>
   <button data-control="in" title="Zoom in" aria-label="Zoom in">+</button>
   <button data-control="fit" title="Fit to width">Fit</button>
+  <span id="words" hidden></span>
   <span id="status" role="status"></span>
   <button id="compile">Compile</button>
 </header>
@@ -28,7 +29,7 @@
   <p id="notice-text"></p>
   <button id="tab" class="primary" hidden>Open in Tab</button>
 </div>
-<div id="pages"></div>
+<div id="view"><div id="pages"></div></div>
 <section id="errors" aria-label="LaTeX errors and warnings" hidden>
   <pre id="message" hidden></pre>
   <ul id="problems"></ul>

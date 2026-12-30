@@ -73,3 +73,25 @@ export function keyCommand({ code, ctrlKey, altKey, shiftKey, metaKey }) {
   if (code !== "KeyX" || !ctrlKey || !altKey || metaKey) return null;
   return shiftKey ? "stop" : "compile";
 }
+
+/** Whether a key press opens the search. */
+export function isFindKey({ code, ctrlKey, altKey, shiftKey, metaKey }, isMac) {
+  return code === "KeyF" && !altKey && !shiftKey && (isMac ? metaKey && !ctrlKey : ctrlKey && !metaKey);
+}
+
+/** What the search bar says about `query`. */
+export function findText({ query, current, total, pending }) {
+  if (!query || pending) return "";
+  return total ? `${current} of ${total}` : "No results";
+}
+
+/** The word count in the header and its explanation, or null when there is none. */
+export function wordsText(words) {
+  if (!words) return null;
+  const say = (number) => number.toLocaleString("en-US");
+  const total = words.text + words.headings + words.notes;
+  return {
+    label: total === 1 ? "1 word" : `${say(total)} words`,
+    title: `Text ${say(words.text)} · Headings ${say(words.headings)} · Captions and footnotes ${say(words.notes)}`,
+  };
+}

@@ -1,5 +1,5 @@
 import * as pdfjs from "pdfjs-dist";
-import { EventBus, PDFLinkService, PDFViewer } from "pdfjs-dist/web/pdf_viewer.mjs";
+import { EventBus, FindState, PDFFindController, PDFLinkService, PDFViewer } from "pdfjs-dist/web/pdf_viewer.mjs";
 import { restore } from "./logic.js";
 
 const asset = (path) => new URL(`./pdfjs/${path}`, import.meta.url).href;
@@ -15,6 +15,10 @@ export function createViewer(host) {
   let newest = 0;
   const listeners = [];
   const changed = () => listeners.forEach((listener) => listener());
+  /** What is searched for, in this PDF and the ones that replace it. */
+  let query = "";
+  const findListeners = [];
+  const tellFound = (found) => findListeners.forEach((listener) => listener(found));
 
   function createSlot() {
     const container = document.createElement("div");
@@ -26,9 +30,69 @@ export function createViewer(host) {
     const eventBus = new EventBus();
     const linkService = new PDFLinkService({ eventBus });
     linkService.externalLinkEnabled = false;
-    const viewer = new PDFViewer({ container, eventBus, linkService });
-    linkService.setViewer(viewer);
-    return { container, eventBus, linkService, viewer };
+    const slot = { container, eventBus, linkService };
+    slot.findController = createFind(slot);
+    slot.viewer = new PDFViewer({ container, eventBus, linkService, findController: slot.findController });
+    linkService.setViewer(slot.viewer);
+    return slot;
+  }
+
+  /** PDF.js's search, except that it only scrolls when the match is out of view, and never after a refresh. */
+  function createFind(slot) {
+    const { container, eventBus, linkService } = slot;
+    const findController = new PDFFindController({
+      eventBus,
+      linkService: {
+        get pagesCount() {
+          return linkService.pagesCount;
+        },
+        get page() {
+          return linkService.page;
+        },
+        set page(page) {
+          // Going to the page on screen would scroll to its top first.
+          if (!slot.resume && page !== linkService.page) linkService.page = page;
+        },
+      },
+    });
+    findController.scrollMatchIntoView = ({ element, pageIndex, matchIndex }) => {
+      const { pageIdx, matchIdx } = findController.selected;
+      if (!element || !slot.toMatch || pageIndex !== pageIdx || matchIndex !== matchIdx) return;
+      slot.toMatch = false;
+      const [match, around] = [element, container].map((shown) => shown.getBoundingClientRect());
+      const seen = match.top >= around.top && match.bottom <= around.bottom;
+      if (!seen || match.left < around.left || match.right > around.right) {
+        element.scrollIntoView({ block: "center", inline: "nearest" });
+      }
+    };
+    const tell = ({ matchesCount: { current: at, total }, state }) => {
+      if (state !== undefined) slot.finding = state === FindState.PENDING;
+      if (slot === current) tellFound({ current: at, total, pending: slot.finding && !total });
+    };
+    eventBus.on("updatefindmatchescount", tell);
+    eventBus.on("updatefindcontrolstate", (event) => {
+      tell(event);
+      if (event.state === FindState.PENDING || !slot.resume) return;
+      // The last PDF was at a later match of this page.
+      const { pageIdx, matchIdx } = findController.selected;
+      const { length = 0 } = findController.pageMatches[pageIdx] ?? [];
+      const { resume } = slot;
+      if (pageIdx === resume.pageIdx && matchIdx < Math.min(resume.matchIdx, length - 1)) search(slot, { again: true });
+    });
+    return findController;
+  }
+
+  function search(slot, { again = false, back = false }) {
+    slot.eventBus.dispatch("find", {
+      source: slot,
+      type: again ? "again" : "",
+      query,
+      caseSensitive: false,
+      entireWord: false,
+      highlightAll: true,
+      findPrevious: back,
+      matchDiacritics: false,
+    });
   }
 
   function discard(slot) {
@@ -67,7 +131,8 @@ export function createViewer(host) {
     }).promise;
     if (mine !== newest) return void pdf.loadingTask.destroy();
 
-    const slot = Object.assign(createSlot(), { pdf });
+    const slot = createSlot();
+    slot.pdf = pdf;
     const ready = new Promise((done) => slot.eventBus.on("pagesinit", done, { once: true }));
     slot.viewer.setDocument(pdf);
     slot.linkService.setDocument(pdf);
@@ -85,8 +150,13 @@ export function createViewer(host) {
 
     const focused = current?.container.contains(document.activeElement);
     slot.container.style.visibility = "";
+    const found = current?.findController.selected;
     if (current) discard(current);
     current = slot;
+    if (query) {
+      slot.resume = found ?? { pageIdx: -1, matchIdx: -1 };
+      search(slot, { again: true });
+    }
     if (focused) slot.container.focus();
     slot.container.addEventListener("scroll", changed);
     slot.eventBus.on("scalechanging", changed);
@@ -118,6 +188,33 @@ export function createViewer(host) {
     /** A factor (1 is actual size) or "page-width". */
     setZoom(value) {
       if (current) current.viewer.currentScaleValue = String(value === "page-width" ? value : Math.min(Math.max(value, 0.25), 5));
+    },
+    focus() {
+      current?.container.focus();
+    },
+    /** Marks `wanted` in all pages and goes to the first match from here on; `again` goes to the one after it. */
+    find(wanted, { again = false, back = false } = {}) {
+      query = wanted;
+      if (!current) return;
+      current.resume = null;
+      current.toMatch = !!wanted;
+      if (wanted) search(current, { again, back });
+      else {
+        current.eventBus.dispatch("findbarclose", { source: current });
+        tellFound({ current: 0, total: 0, pending: false });
+      }
+    },
+    /** Hears `{ current, total, pending }` while searching. */
+    onFind(listener) {
+      findListeners.push(listener);
+    },
+    /** The PDF's bookmarks. */
+    async outline() {
+      const pick = (items) => items.map(({ title, dest, items: inner }) => ({ title, dest, items: pick(inner) }));
+      return pick((await current?.pdf.getOutline().catch(() => null)) ?? []);
+    },
+    goToDest(dest) {
+      if (dest) current?.linkService.goToDestination(dest);
     },
     clear() {
       newest++;

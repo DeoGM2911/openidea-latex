@@ -1,5 +1,6 @@
 import { connectControls } from "./controls.js";
-import { isUnsaved, keyCommand, Parts, statusText } from "./logic.js";
+import { isUnsaved, keyCommand, Parts, statusText, wordsText } from "./logic.js";
+import { connectTools } from "./tools.js";
 import { createViewer, explain } from "./viewer.js";
 
 const find = (id) => document.getElementById(id);
@@ -9,6 +10,7 @@ const send = (message) => openidea.postMessage(JSON.stringify({ ...message, from
 const viewer = createViewer(find("pages"));
 const parts = new Parts();
 connectControls(document.querySelector("header"), viewer);
+const tools = connectTools(document.querySelector("header"), viewer, { onDark: (on) => send({ op: "dark", on }) });
 
 /** The plugin's last word on the document this page shows. */
 let state = null;
@@ -36,6 +38,7 @@ function onState(next) {
   state = next;
   if (next.pdf !== shown) {
     viewer.clear();
+    tools.refresh();
     shown = null;
     firstView = next.view;
   }
@@ -43,6 +46,7 @@ function onState(next) {
     shown = next.pdf;
     load();
   }
+  tools.setDark(next.dark);
   notice(null);
   draw();
 }
@@ -57,6 +61,10 @@ function draw() {
   const warnings = state.problems.filter((problem) => problem.warning).length;
   find("name").textContent = fileName(state.pdf);
   find("name").title = state.pdf;
+  const words = wordsText(state.words);
+  find("words").hidden = !words;
+  find("words").textContent = words?.label ?? "";
+  find("words").title = words?.title ?? "";
   find("status").textContent = statusText(state.status, unsaved, warnings);
   find("status").dataset.status = state.status;
   find("compile").textContent = running() ? "Stop" : "Compile";
@@ -92,6 +100,7 @@ async function onPart(message) {
   if (!bytes) return;
   try {
     await viewer.show(bytes, viewer.position() ?? firstView);
+    tools.refresh();
   } catch (error) {
     // latexmk may be writing the file right now; it is read again when the compile ends.
     if (!running()) notice(explain(error));
@@ -147,6 +156,8 @@ openidea.onMessage((text) => {
       return send({ op: "saved" });
     case "changed":
       return send({ op: "open" });
+    case "dark":
+      return tools.setDark(message.on);
     case "part":
       return message.to === me ? onPart(message) : undefined;
     case "unreadable":
