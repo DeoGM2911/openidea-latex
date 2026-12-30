@@ -1,7 +1,9 @@
 # Verification of 0.3.0
 
-2026-12-29, Windows 11, TeX Live 2024, TexLab 5.26.0. Not tried in OpenIDEA yet.
+2026-12-29, Windows 11, TeX Live 2024, TexLab 5.26.0.
 
+- **In OpenIDEA:** the user was given eight steps for the linked plugin, among them renaming a key that a chapter cites,
+  and reported "it works well"; results were not reported step by step.
 - **Automated:** 210 Rust tests, 14 runs with real TeX, 1 with the installed TexLab, 1 that asks arXiv, 19 page tests, and
   the pages in Edge (`npm run check`).
 - **TexLab**, with the document and its `.bib` file open in one server: completion, a rename that changes both files, and
@@ -10,8 +12,7 @@
   compile, unchanged. Jumps with the kept link data are tested with a stand-in for OpenIDEA.
 - **Speed:** the colours of a 1 MB `.bib` file take 8 ms natively, and 24 ms when no entry in it is ever closed. Not
   measured inside OpenIDEA, which drops results after 50 ms.
-- **Not checked:** that OpenIDEA gives `.bib` and `.tex` files one TexLab (read in its source), the permission dialog, and
-  macOS and Linux.
+- **Not checked:** each new permission refused inside OpenIDEA, and macOS and Linux.
 
 # Verification of 0.2.0
 
