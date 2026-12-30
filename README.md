@@ -4,6 +4,13 @@ An [OpenIDEA](https://github.com/l0ng-ai/openidea) plugin that compiles LaTeX an
 
 - **Compile** with the button above the editor or `Ctrl+Alt+X`: `abc.tex` gives `abc.pdf` in the same folder.
 - **Live preview:** the PDF is compiled again and refreshed on every save, keeping your page and zoom.
+- **Jump both ways:** double-click in the PDF to go to that line of the source, also in an included file. Press
+  `Ctrl+Alt+G`, or use **Show in PDF** in the editor's right-click menu or above the editor, to mark the cursor's line in
+  the PDF.
+- **Search** the PDF with `Ctrl+F`, open its **outline**, and turn its **pages dark**, all from the buttons above it. The
+  search ignores accents: `luan` finds "luận". The outline needs the `hyperref` package in your document.
+- **Word count** above the preview, or with **LaTeX: Count Words**: text, headings, and captions with footnotes, in all
+  the document's files.
 - **Errors** are listed under the preview and marked in the editor. Click one to go to its line. If an error keeps
   LaTeX from writing a PDF, the preview keeps showing the last good one.
 - **Warnings** that mean the PDF is wrong are listed there too: undefined citations and references, and labels defined
@@ -25,9 +32,13 @@ itself always uses these keys.
 | --- | --- | --- |
 | `Ctrl+Alt+X` | Compile | yes |
 | `Ctrl+Alt+Shift+X` | Stop compiling | yes |
+| `Ctrl+Alt+G` | Show in PDF | |
 | `Ctrl+Alt+Shift+M` | Set as main file | |
 | `Ctrl+Alt+Shift+D` | Clear main file | |
 | `Ctrl+Alt+Shift+F` | Clean helper files | |
+
+In the preview and in a PDF tab, `Ctrl+F` searches the PDF, `Enter` and `Shift+Enter` go to the next and previous match,
+and `Esc` closes the search.
 
 ## Update while you type
 
@@ -52,9 +63,9 @@ Settings › Plugins › LaTeX Live Preview: whether saving compiles, and the en
 | Permission | Why |
 | --- | --- |
 | `process:latexmk` | Runs `latexmk` to compile your document. High risk: it runs a program on your machine. |
-| `project.read` | Reads your `.tex` files to find the main document, and the log and PDF to show them. |
-| `events` | Hears that a file was saved, to compile it again. |
-| `storage` | Remembers the main file you chose, the last errors, and your place in each PDF. |
+| `project.read` | Reads your `.tex` files to find the main document, to count their words, and the log, PDF and SyncTeX file to show them. |
+| `events` | Hears that a file was saved, to compile it again, and where the cursor is, for **Show in PDF**. |
+| `storage` | Remembers the main file you chose, the last errors, your place in each PDF, the last cursor place in a `.tex` file, and dark pages. |
 
 Copies of the last good PDFs of up to 8 documents are kept in the plugin's own folder, which uninstalling removes.
 
@@ -65,6 +76,11 @@ The plugin uses no network. It never turns on TeX's shell escape. A `.latexmkrc`
 
 - It compiles saved files, not unsaved typing. The hint about unsaved typing needs a UTF-8 file.
 - The side preview shows PDFs up to 16 MB; larger ones open in a tab (up to 64 MB).
+- Jumps know lines, not words, and use the last compile: after edits they can be off by the lines you added or removed.
+  They need the `.synctex.gz` file that a compile leaves beside the PDF; a PDF from elsewhere has none.
+- The word count is an estimate from the saved source, close to what `texcount` says. It leaves out the preamble, math,
+  tables, code listings and the bibliography.
+- Dark pages reverse the lightness of photos as well.
 - Helper files (`.aux`, `.log`, …) stay beside the source. **LaTeX: Clean Helper Files** removes them.
 - After an update replaces `latexmk`, OpenIDEA asks you to approve it again.
 - A `.latexmkrc` can move the output to another folder of the project (`$out_dir`, `$aux_dir`); the plugin learns the

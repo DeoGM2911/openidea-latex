@@ -1,3 +1,13 @@
+# Verification of 0.2.0
+
+2026-12-29, Windows 11, TeX Live 2024. Not tried in OpenIDEA yet. It includes 0.1.1, which was never published.
+
+- **Automated:** 154 Rust tests, 11 runs with real TeX, and 19 page tests. In the runs, jumps in both directions agree with
+  TeX's `synctex` for pdfLaTeX, XeLaTeX and LuaLaTeX, and word counts with `texcount` within 2 %.
+- **Pages in Edge** under OpenIDEA's content security policy (`npm run check`): refresh, warnings, search, outline, dark
+  pages, word count, double-clicks compared with `synctex`, and the mark after a jump, in the preview and in a PDF tab.
+- **Not checked:** the time of a jump inside OpenIDEA, whether its cursor event arrives as documented, and macOS and Linux.
+
 # Verification of 0.1.1
 
 2026-12-29, Windows 11, TeX Live 2024. Not tried in OpenIDEA yet.
