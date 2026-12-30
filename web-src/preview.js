@@ -21,12 +21,32 @@ let firstView = null;
 /** Text was typed that is not in the file, and so not in the PDF. */
 let unsaved = false;
 
+/** A PDF was asked for and is not on screen yet. */
+let loading = false;
+/** The place to mark once it is. */
+let reveal = null;
+
 const fileName = (path) => path.split("/").pop();
 const running = () => state?.status === "running";
 
 function load() {
+  loading = true;
   parts.expect(state.pdf);
   send({ op: "load", pdf: state.pdf });
+}
+
+function loaded() {
+  loading = false;
+  if (reveal) viewer.mark(reveal);
+  reveal = null;
+}
+
+function onReveal(message) {
+  // Without room to show it, no answer: the plugin then says that the preview is hidden.
+  if (message.target !== state?.target || !find("pages").clientHeight) return;
+  send({ op: "revealed", id: message.id });
+  reveal = message;
+  if (!loading) loaded();
 }
 
 function onState(next) {
@@ -105,6 +125,7 @@ async function onPart(message) {
     // latexmk may be writing the file right now; it is read again when the compile ends.
     if (!running()) notice(explain(error));
   }
+  loaded();
 }
 
 let checks = 0;
@@ -129,6 +150,11 @@ const compile = () => send({ op: running() ? "stop" : "compile" });
 find("compile").onclick = compile;
 find("first-compile").onclick = compile;
 find("tab").onclick = () => send({ op: "tab", pdf: state.pdf });
+
+find("pages").addEventListener("dblclick", (event) => {
+  const point = viewer.pointAt(event);
+  if (point) send({ op: "jump", pdf: shown, ...point });
+});
 
 addEventListener("keydown", (event) => {
   const command = keyCommand(event);
@@ -156,12 +182,16 @@ openidea.onMessage((text) => {
       return send({ op: "saved" });
     case "changed":
       return send({ op: "open" });
+    case "reveal":
+      return onReveal(message);
     case "dark":
       return tools.setDark(message.on);
     case "part":
       return message.to === me ? onPart(message) : undefined;
     case "unreadable":
-      if (message.to === me && !running()) notice(message.message, message.tooLarge);
+      if (message.to !== me) return;
+      loaded();
+      if (!running()) notice(message.message, message.tooLarge);
   }
 });
 find("save-keys").textContent = navigator.platform.startsWith("Mac") ? "⌘S" : "Ctrl+S";

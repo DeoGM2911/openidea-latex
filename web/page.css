@@ -42,6 +42,9 @@ header svg { display: block; margin: auto; }
 .dark .pdfViewer { --page-bg-color: #000; }
 .dark .page canvas { filter: invert(1) hue-rotate(180deg); }
 .dark .textLayer .highlight { --highlight-bg-color: rgb(255 90 240 / 0.4); --highlight-selected-bg-color: rgb(90 255 90 / 0.45); }
+.mark { position: absolute; z-index: 5; padding: 2px; margin: -2px; box-sizing: content-box; border-radius: 3px; background: rgb(255 200 0 / 0.45); pointer-events: none; animation: fade 1.5s ease-in forwards; }
+@keyframes fade { 60% { opacity: 1; } to { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .mark { animation: none; } }
 .note { padding: 24px 16px; text-align: center; }
 .note p { margin: 0 0 12px; }
 

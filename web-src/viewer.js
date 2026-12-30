@@ -8,6 +8,8 @@ pdfjs.GlobalWorkerOptions.workerSrc = asset("pdf.worker.mjs");
 
 /** A page that never finishes drawing must not keep the new document hidden. */
 const LONGEST_WAIT = 4000;
+/** How long the place of a jump stays marked; the animation in page.css is as long. */
+const MARK_MS = 1500;
 
 /** Shows PDFs inside `host`. A new document replaces the old one only once it is drawn. */
 export function createViewer(host) {
@@ -77,7 +79,12 @@ export function createViewer(host) {
       const { pageIdx, matchIdx } = findController.selected;
       const { length = 0 } = findController.pageMatches[pageIdx] ?? [];
       const { resume } = slot;
-      if (pageIdx === resume.pageIdx && matchIdx < Math.min(resume.matchIdx, length - 1)) search(slot, { again: true });
+      const more = pageIdx === resume.pageIdx && matchIdx < Math.min(resume.matchIdx, length - 1);
+      // Out of view, PDF.js would start over from the page on screen each time, for ever.
+      if (more && matchIdx > resume.reached && findController.onIsPageVisible(pageIdx + 1)) {
+        resume.reached = matchIdx;
+        search(slot, { again: true });
+      }
     });
     return findController;
   }
@@ -154,7 +161,7 @@ export function createViewer(host) {
     if (current) discard(current);
     current = slot;
     if (query) {
-      slot.resume = found ?? { pageIdx: -1, matchIdx: -1 };
+      slot.resume = { pageIdx: -1, matchIdx: -1, ...found, reached: -1 };
       search(slot, { again: true });
     }
     if (focused) slot.container.focus();
@@ -163,6 +170,16 @@ export function createViewer(host) {
     slot.eventBus.on("pagechanging", changed);
     changed();
   }
+
+  // The first click of a double-click on a link already follows it, so the second one can land on anything.
+  let onLink = false;
+  host.addEventListener(
+    "mousedown",
+    (event) => {
+      if (event.detail <= 1) onLink = !!event.target.closest("a");
+    },
+    true,
+  );
 
   new ResizeObserver(() => {
     if (current?.viewer.currentScaleValue === "page-width") current.viewer.currentScaleValue = "page-width";
@@ -215,6 +232,45 @@ export function createViewer(host) {
     },
     goToDest(dest) {
       if (dest) current?.linkService.goToDestination(dest);
+    },
+    /** Where the mouse is: `{ page, x, y }` in points from the page's top left, or null outside a page or on a link. */
+    pointAt({ target, clientX, clientY }) {
+      const div = target.closest(".page");
+      if (!div || onLink || !current?.container.contains(div)) return null;
+      const page = Number(div.dataset.pageNumber);
+      const { viewport } = current.viewer.getPageView(page - 1);
+      const box = div.getBoundingClientRect();
+      const [x, y] = viewport.convertToPdfPoint(clientX - box.left - div.clientLeft, clientY - box.top - div.clientTop);
+      const [left, , , top] = viewport.viewBox;
+      return { page, x: x - left, y: top - y };
+    },
+    /** Scrolls to an area, in points from its page's top left, and marks it for a moment. */
+    mark({ page, x, y, width, height }) {
+      if (!current || page < 1 || page > current.viewer.pagesCount) return;
+      const { container, viewer } = current;
+      const { div, viewport } = viewer.getPageView(page - 1);
+      const [left, , , top] = viewport.viewBox;
+      const corners = [
+        viewport.convertToViewportPoint(left + x, top - y),
+        viewport.convertToViewportPoint(left + x + width, top - y - height),
+      ];
+      const [[fromX, toX], [fromY, toY]] = [0, 1].map((axis) => corners.map((corner) => corner[axis]).sort((a, b) => a - b));
+      container.scrollTop = div.offsetTop + div.clientTop + (fromY + toY - container.clientHeight) / 2;
+      const across = div.offsetLeft + div.clientLeft + fromX;
+      if (across < container.scrollLeft || across > container.scrollLeft + container.clientWidth - 40) {
+        container.scrollLeft = across - 40;
+      }
+      container.querySelector(".mark")?.remove();
+      const mark = document.createElement("div");
+      mark.className = "mark";
+      // Beside the pages, not in one: PDF.js empties a page when it draws it.
+      mark.style.left = `${across}px`;
+      mark.style.top = `${div.offsetTop + div.clientTop + fromY}px`;
+      mark.style.width = `${toX - fromX}px`;
+      mark.style.height = `${toY - fromY}px`;
+      container.append(mark);
+      current.eventBus.on("scalechanging", () => mark.remove(), { once: true });
+      setTimeout(() => mark.remove(), MARK_MS);
     },
     clear() {
       newest++;

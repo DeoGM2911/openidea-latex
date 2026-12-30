@@ -8,6 +8,11 @@ connectControls(document.querySelector("header"), viewer);
 const send = (message) => openidea.postMessage(JSON.stringify(message));
 const tools = connectTools(document.querySelector("header"), viewer, { onDark: (on) => send({ op: "dark", on }) });
 
+document.getElementById("pages").addEventListener("dblclick", (event) => {
+  const point = viewer.pointAt(event);
+  if (point) send({ op: "jump", ...point });
+});
+
 let shown = null;
 const same = (a, b) => a?.length === b.length && b.every((byte, i) => byte === a[i]);
 

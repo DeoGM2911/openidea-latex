@@ -213,6 +213,14 @@ async function open(file, width = 900) {
       await ask("Input.dispatchKeyEvent", { type: "rawKeyDown", ...event });
       await ask("Input.dispatchKeyEvent", { type: "keyUp", ...event });
     },
+    async doubleClick({ x, y }) {
+      for (const clickCount of [1, 2]) {
+        for (const type of ["mousePressed", "mouseReleased"]) {
+          await ask("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount });
+        }
+      }
+      await pause(100);
+    },
     async shoot(name) {
       if (!shots) return;
       const { data } = await ask("Page.captureScreenshot");
@@ -231,7 +239,8 @@ async function open(file, width = 900) {
 
 /** True when one PDF of `count` pages is on screen, and no other is being drawn. */
 const shows = (count) =>
-  `document.querySelectorAll(".slot").length === 1 && document.querySelectorAll(".page").length === ${count}`;
+  `document.querySelectorAll(".slot").length === 1 && document.querySelectorAll(".page").length === ${count} &&
+    document.querySelector(".slot").style.visibility === ""`;
 const scrollTop = `document.querySelector(".slot").scrollTop`;
 
 async function checkTab() {
@@ -338,6 +347,16 @@ async function checkTools(name, page, show) {
   check(say("a refresh keeps the search"), kept, await page.run(count));
   check(say("a refresh during a search keeps the place"), Math.abs(after - top) < 3, [top, after]);
 
+  // The match is on page 2, out of view.
+  await page.run(`${scrollTop} = 0`);
+  await pause(300);
+  await show("paper");
+  await page.until(`${count}.endsWith("of 3")`);
+  await pause(SETTLED);
+  check(say("a refresh away from the match keeps the place too"), (await page.run(scrollTop)) < 3, await page.run(scrollTop));
+  await page.press("Enter");
+  await page.until(`${count} === "1 of 3"`);
+
   await search("nowhere");
   check(say("nothing found is said"), await page.until(`${count} === "No results"`), await page.run(count));
   await search("luận");
@@ -412,24 +431,151 @@ async function checkTools(name, page, show) {
   check(say("the plugin turns them dark"), await page.until(`${filter}.includes("invert")`), await page.run(filter));
 }
 
-async function checkTabTools() {
+async function openTab() {
   const page = await open("pdf.html");
   await page.until("stand.ready()");
+  return page;
+}
+
+async function showInTab(page, name) {
+  await page.run(`window.old = document.querySelector(".slot"); stand.file = "/pdf/${name}.pdf"; stand.change()`);
+  await page.until(`document.querySelector(".slot") !== old && ${shows(5)}`);
+}
+
+async function openPreview() {
+  const page = await open("preview.html");
+  await page.until("stand.sent.length > 0");
+  return page;
+}
+
+async function showInPreview(page, name, more = {}) {
+  await page.run(`window.old = document.querySelector(".slot"); stand.file = "/pdf/${name}.pdf";
+    if (old) stand.state({ hasPdf: true, status: "running" });
+    stand.state(${JSON.stringify({ hasPdf: true, ...more })})`);
+  await page.until(`document.querySelector(".slot") !== old && ${shows(5)}`);
+}
+
+/** What TeX's own `synctex` says, as pairs of a name and a value; the first of each name. */
+async function synctex(...args) {
+  const { stdout } = await promisify(execFile)("synctex", args, { cwd: work });
+  return Object.fromEntries([...stdout.matchAll(/^(\w+):(.*)$/gm)].reverse().map(([, name, value]) => [name, value.trim()]));
+}
+
+/** Double-clicks in the PDF. `show` as above. */
+async function checkClicks(name, page, show) {
+  const say = (what) => `${name}: ${what}`;
+  const jumps = () => page.run(`stand.sent.filter((message) => message.op === "jump")`);
+  await show("paper");
+  const line = documents.paper.split("\n").findIndex((text) => text.includes("Inner")) + 1;
+  const told = await synctex("view", "-i", `${line}:0:paper.tex`, "-o", "paper.pdf");
+  /** The rectangle of `text` on screen, after scrolling there. */
+  const find = async (selector, text) => {
+    const found = `[...document.querySelectorAll(${JSON.stringify(selector)})].find((one) => one.textContent.includes(${JSON.stringify(text)}))`;
+    await page.run(`document.querySelectorAll(".page")[1].scrollIntoView()`);
+    await page.until(`!!${found}`);
+    await page.run(`${found}.scrollIntoView({ block: "center", inline: "center" })`);
+    await pause(300);
+    return page.run(`(({ x, y, width, height }) => ({ x, y, width, height }))(${found}.getBoundingClientRect())`);
+  };
+  for (const zoom of ["fitting", "enlarged"]) {
+    const word = await find(".textLayer span", "The word");
+    await page.doubleClick({ x: word.x + 3, y: word.y + word.height / 2 });
+    const jump = (await jumps()).at(-1);
+    const right = jump?.page === 2 && Math.abs(jump.x - Number(told.h)) < 3 &&
+      jump.y < Number(told.v) + 2 && jump.y > Number(told.v) - 12;
+    check(say(`a double-click sends its place, ${zoom}`), right, [jump, told]);
+    const source = await synctex("edit", "-o", `${jump?.page}:${jump?.x}:${jump?.y}:paper.pdf`);
+    check(say(`synctex finds the line there, ${zoom}`), Number(source.Line) === line, source);
+    for (let i = 0; i < 4; i++) await page.run(`document.querySelector("[data-control=in]").click()`);
+    await pause(SETTLED);
+  }
+  const before = (await jumps()).length;
+  await page.run(`document.querySelector("[data-control=fit]").click()`);
+  await pause(SETTLED);
+  await page.until(`!!document.querySelector(".annotationLayer a")`);
+  const link = await find(".annotationLayer section", "");
+  await page.doubleClick({ x: link.x + link.width / 2, y: link.y + link.height / 2 });
+  const place = `document.querySelector("[data-control=place]").textContent`;
+  check(say("a link is followed"), await page.until(`${place}.startsWith("1")`), await page.run(place));
+  const edge = await page.run(`(({ right, top }) => ({ x: right - 25, y: top + 100 }))(document.getElementById("pages").getBoundingClientRect())`);
+  await page.run(`document.querySelector("[data-control=out]").click()`);
+  await pause(300);
+  await page.doubleClick(edge);
+  await page.press("Control+f");
+  await page.type("word");
+  await page.doubleClick(await page.run(`(({ x, y }) => ({ x: x + 15, y: y + 10 }))(document.querySelector("#find input").getBoundingClientRect())`));
+  await page.press("Escape");
+  check(say("a link, the margin and the search bar send no jump"), (await jumps()).length === before, (await jumps()).slice(before));
+  await page.run(`document.querySelector("[data-control=fit]").click()`);
+}
+
+/** Jumps from the source: the preview shows and marks a place. */
+async function checkReveal(page, show) {
+  const area = { page: 4, x: 150, y: 400, width: 200, height: 12 };
+  const reveal = (id, more) =>
+    `stand.say(${JSON.stringify({ op: "reveal", id, target: "/p/abc.tex", ...area, ...more })})`;
+  const answered = (id) => page.run(`stand.sent.some((message) => message.op === "revealed" && message.id === ${id})`);
+  // The mark's rectangle in points from the top left of its page, and its distance from the middle of the view.
+  const mark = `(() => {
+    const mark = document.querySelector(".mark")?.getBoundingClientRect();
+    if (!mark) return null;
+    const page = [...document.querySelectorAll(".page")].findLast((page) => page.getBoundingClientRect().top < mark.top);
+    const sheet = page.querySelector(".canvasWrapper")?.getBoundingClientRect();
+    if (!sheet) return null;
+    const view = document.querySelector(".slot").getBoundingClientRect();
+    const scale = sheet.width / 612;
+    return {
+      page: Number(page.dataset.pageNumber),
+      x: (mark.x - sheet.x) / scale, y: (mark.y - sheet.y) / scale,
+      width: mark.width / scale, height: mark.height / scale,
+      off: Math.abs((mark.top + mark.bottom) / 2 - (view.top + view.bottom) / 2),
+    };
+  })()`;
+  await show("paper");
+  await page.run(`${scrollTop} = 0`);
+  await page.run(reveal(1, { target: "/p/other.tex" }));
+  await pause(200);
+  check("a jump in another document is ignored", !(await answered(1)) && (await page.run(mark)) === null);
+  await page.run(reveal(2));
+  check("the preview answers a jump", await answered(2));
+  await page.until(`!!(${mark})`);
+  const seen = await page.run(mark);
+  const near = (a, b) => Math.abs(a - b) < 4;
+  check("the place is marked", seen?.page === 4 && ["x", "y", "width", "height"].every((key) => near(seen[key], area[key])), seen);
+  check("the place is in the middle", seen?.off < 5, seen);
+  await pause(2000);
+  check("the mark goes away", (await page.run(mark)) === null);
+
+  await page.run(`${scrollTop} = 0; window.old = document.querySelector(".slot"); stand.file = "/pdf/longer.pdf";
+    stand.state({ hasPdf: true, status: "running" }); stand.state({ hasPdf: true }); ${reveal(3, { page: 5 })}`);
+  check("a jump while the PDF loads is answered at once", await answered(3));
+  check("and done once it is drawn", await page.until(`document.querySelector(".slot") !== old && (${mark})?.page === 5`));
+}
+
+async function checkTabTools() {
+  const page = await openTab();
   check("the tab asks whether pages are dark", await page.run(`stand.sent.some((message) => message.op === "hello")`));
-  await checkTools("tab", page, async (name) => {
-    await page.run(`window.old = document.querySelector(".slot"); stand.file = "/pdf/${name}.pdf"; stand.change()`);
-    await page.until(`document.querySelector(".slot") !== old && ${shows(5)}`);
-  });
+  await checkTools("tab", page, (name) => showInTab(page, name));
+}
+
+async function checkTabClicks() {
+  const page = await openTab();
+  await checkClicks("tab", page, (name) => showInTab(page, name));
+}
+
+async function checkPreviewClicks() {
+  const page = await openPreview();
+  await checkClicks("preview", page, (name) => showInPreview(page, name));
+  const jump = await page.run(`stand.sent.find((message) => message.op === "jump")`);
+  check("the preview says which PDF was clicked", jump?.pdf === "/p/abc.pdf", jump);
+  await checkReveal(page, (name) => showInPreview(page, name));
 }
 
 async function checkPreviewTools() {
-  const page = await open("preview.html");
-  await page.until("stand.sent.length > 0");
+  const page = await openPreview();
   const words = { text: 1100, headings: 34, notes: 100 };
   await checkTools("preview", page, async (name) => {
-    await page.run(`window.old = document.querySelector(".slot"); stand.file = "/pdf/${name}.pdf";
-      stand.state({ hasPdf: true, status: "running" }); stand.state({ hasPdf: true, words: ${JSON.stringify(words)} })`);
-    await page.until(`document.querySelector(".slot") !== old && ${shows(5)}`);
+    await showInPreview(page, name, { words });
   });
   const label = await page.run(`[document.getElementById("words").textContent, document.getElementById("words").title]`);
   check("the words are counted", label[0] === "1,234 words", label);
@@ -441,8 +587,15 @@ async function checkPreviewTools() {
     await page.run(`getComputedStyle(document.querySelector(".page canvas")).filter === "none"`));
 }
 
+// A page that hangs would keep the checks waiting for ever.
+setTimeout(() => {
+  console.log("FAIL the checks end in time");
+  browser.kill();
+  process.exit(1);
+}, 100_000).unref();
+
 try {
-  const all = await Promise.allSettled([checkTab(), checkPreview(), checkTabTools(), checkPreviewTools()]);
+  const all = await Promise.allSettled([checkTab(), checkPreview(), checkTabTools(), checkPreviewTools(), checkTabClicks(), checkPreviewClicks()]);
   for (const { reason } of all) if (reason) throw reason;
 } catch (error) {
   check("the checks run to their end", false, error.stack);
