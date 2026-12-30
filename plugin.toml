@@ -24,6 +24,11 @@ optional = ["process:texlab", "net:arxiv.org", "editor.read", "editor.write"]
 [[contributes.languages]]
 path = "languages/bibtex.toml"
 
+# Formulas, drawn.
+[[contributes.providers]]
+kinds = ["hover"]
+languages = ["latex"]
+
 [[contributes.customEditors]]
 id = "preview"
 title = "PDF Preview"

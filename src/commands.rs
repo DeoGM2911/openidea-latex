@@ -358,7 +358,10 @@ mod tests {
             (r"\renewcommand{\x}{b}", r"\def\x{b}"),
             (r"\providecommand{\x}{c}", r"\def\x{c}"),
             (r"\DeclareRobustCommand{\x}{d}", r"\def\x{d}"),
-            (r"\newcommand{\x}[2][2]{\|#2\|_{#1}}", r"\def\x{\@ifnextchar[{\x@o}{\x@o[{2}]}}\def\x@o[#1]#2{\|#2\|_{#1}}"),
+            (
+                r"\newcommand{\x}[2][2]{\|#2\|_{#1}}",
+                r"\def\x{\@ifnextchar[{\x@o}{\x@o[{2}]}}\def\x@o[#1]#2{\|#2\|_{#1}}",
+            ),
             (r"\newcommand{\x}[1][{[a]}]{#1}", r"\def\x{\@ifnextchar[{\x@o}{\x@o[{{[a]}}]}}\def\x@o[#1]{#1}"),
             (r"\def\x{e}", r"\def\x{e}"),
             (r"\global\long\def\x#1{e#1}", r"\def\x#1{e#1}"),
@@ -424,7 +427,10 @@ mod tests {
     #[test]
     fn reads_the_documents_own_packages() {
         let commands = project(&[
-            ("main.tex", "\\documentclass[a4paper]{own}\n\\usepackage{amsmath, mine}\\usepackage[x]{sub/deep}\\input ch\n"),
+            (
+                "main.tex",
+                "\\documentclass[a4paper]{own}\n\\usepackage{amsmath, mine}\\usepackage[x]{sub/deep}\\input ch\n",
+            ),
             ("own.cls", "\\RequirePackage{base}\\newcommand{\\a}{cls}"),
             ("base.sty", r"\newcommand{\b}{sty}"),
             ("mine.sty", r"\newcommand{\c}{mine}"),

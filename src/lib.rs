@@ -15,18 +15,21 @@ pub mod synctex;
 pub mod target;
 pub mod words;
 
+use commands::Commands;
 use jobs::{Ask, Jobs};
 use latexmk::{Engine, Problem};
 use openidea_plugin::host::{self, Child, Command, Task};
+use openidea_plugin::hover::{self, Hover, HoverProvider};
 use openidea_plugin::syntax::{Fold, Symbol, SyntaxProvider, Token};
 use openidea_plugin::views::{View, ViewEvent, Viewport, Views};
 use openidea_plugin::{
     Context, Diagnostic, Error, Event, EventKind, Invocation, LogLevel, NotificationLevel, Plugin, Position,
-    ProgramState, Project, Range, Severity, register_plugin,
+    ProgramState, Project, Range, Severity, register_plugin, text,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 use target::{Files, folder, join, normalize, relative, same, with_extension};
 use words::Count;
 
@@ -73,6 +76,10 @@ pub struct Main {
     reveals: u64,
     /// The words of each document, and the last save they include.
     words: BTreeMap<String, (u64, Option<Count>)>,
+    /// The document of each LaTeX file, if it has one, and the last save it was looked for after.
+    documents: BTreeMap<String, (u64, Option<String>)>,
+    /// The commands of each document, and the last save they include.
+    commands: BTreeMap<String, (u64, Rc<Commands>)>,
 }
 
 /// What OpenIDEA says when the cursor moves. Lines start at 0.
@@ -80,6 +87,9 @@ pub struct Main {
 struct Caret {
     path: String,
     line: u32,
+    /// The cursor has rested here for a moment.
+    #[serde(default)]
+    settled: bool,
 }
 
 /// A running latexmk.
@@ -121,8 +131,7 @@ impl Document {
         let open = open_tex(ctx)?;
         let project = ctx.project().ok_or("Open a project first.")?;
         let root = project.root()?;
-        let files = ProjectFiles::new(&project)?;
-        let target = target::resolve(&open, chosen_main(&root)?.as_deref(), &root, &files);
+        let target = find_document(&project, &root, &open)?;
         if !is_inside(&target, &root) {
             let name = file_name(&target);
             return Err(
@@ -131,6 +140,11 @@ impl Document {
         }
         Ok(Self { root, target, project })
     }
+}
+
+/// The main file of the document that the LaTeX file `open` belongs to.
+fn find_document(project: &Project, root: &str, open: &str) -> Result<String, Error> {
+    Ok(target::resolve(open, chosen_main(root)?.as_deref(), root, &ProjectFiles::new(project)?))
 }
 
 fn open_tex(ctx: &Invocation) -> Result<String, Error> {
@@ -164,6 +178,7 @@ impl Plugin for Main {
                 let path = open_tex(ctx)?;
                 let root = ctx.project().ok_or("Open a project first.")?.root()?;
                 host::storage::set(&main_key(&root), &normalize(&path))?;
+                self.documents.clear();
                 post(&json!({"op": "changed"}));
                 let name = file_name(&path);
                 return Ok(Some(format!("{name} is now this project's main LaTeX file.")));
@@ -171,6 +186,7 @@ impl Plugin for Main {
             "clear-main" => {
                 let root = ctx.project().ok_or("Open a project first.")?.root()?;
                 host::storage::delete(&main_key(&root))?;
+                self.documents.clear();
                 post(&json!({"op": "changed"}));
                 return Ok(Some("Each LaTeX file compiles to its own PDF again.".into()));
             }
@@ -207,12 +223,14 @@ impl Plugin for Main {
     }
 
     fn handle_events(&mut self, events: &[Event], _ctx: &Invocation) {
+        let mut rests = false;
         for event in events {
             match event {
                 Event::Timer(id) if id.starts_with(REVEAL) => tell("Show the PDF preview first."),
                 Event::Timer(id) => self.poll(id),
                 Event::FileSaved(path) if has_extension(path, &["tex", "bib", "sty", "cls"]) => {
                     self.save += 1;
+                    rests = true;
                     if let Some(root) = host::project_of(path).and_then(|project| project.root().ok()) {
                         self.saves.insert(project_key(&root), self.save);
                     }
@@ -232,6 +250,7 @@ impl Plugin for Main {
                         }
                     }
                     if has_extension(&caret.path, &["tex"]) {
+                        rests |= caret.settled;
                         self.caret = Some(caret);
                     }
                 }
@@ -241,6 +260,10 @@ impl Plugin for Main {
                 }
                 _ => {}
             }
+        }
+        if let (true, Some(caret)) = (rests, &self.caret) {
+            // OpenIDEA waits only a moment for a card, so what it may need is read before.
+            self.commands_of(&caret.path.clone());
         }
     }
 }
@@ -315,6 +338,9 @@ impl Views for Main {
             "open" => {
                 // Another program may have changed the files.
                 self.words.remove(target);
+                self.documents.clear();
+                self.commands.clear();
+                self.commands_of(&open_tex(ctx)?);
                 outdated && (self.compiled.contains_key(target) || project.exists(&pdf_path(target)).unwrap_or(false))
             }
             "saved" => outdated,
@@ -351,7 +377,16 @@ impl SyntaxProvider for Main {
     }
 }
 
-register_plugin!(Main, views, syntax);
+impl HoverProvider for Main {
+    fn hover(&mut self, doc: &hover::Document, at: Position) -> Option<Hover> {
+        let formula = math::formula_at(&doc.text, text::offset(&doc.text, at)?)?;
+        let card = math::card(&doc.text, &formula, &self.commands_of(&doc.path))?;
+        let [start, end] = [formula.range.start, formula.range.end].map(|at| text::position(&doc.text, at));
+        Some(Hover::new(card).range(Range::new(start, end)))
+    }
+}
+
+register_plugin!(Main, views, syntax, hover);
 
 impl Main {
     /// Compiles now, or once more after the running compile. An error says why it could not start.
@@ -408,6 +443,32 @@ impl Main {
                 words
             }
         }
+    }
+
+    /// The main file of the document that the LaTeX file `path` belongs to. Looked for again after each save.
+    fn document_of(&mut self, path: &str) -> Option<String> {
+        let open = normalize(path);
+        if let Some((_, target)) = self.documents.get(&open).filter(|(save, _)| *save == self.save) {
+            return target.clone();
+        }
+        let target = host::project_of(path).and_then(|project| {
+            let root = project.root().ok()?;
+            find_document(&project, &root, &open).ok().filter(|target| is_inside(target, &root))
+        });
+        self.documents.insert(open, (self.save, target.clone()));
+        target
+    }
+
+    /// The commands of that document. Read again after each save.
+    fn commands_of(&mut self, path: &str) -> Rc<Commands> {
+        let Some(target) = self.document_of(path) else { return Rc::default() };
+        if let Some((_, commands)) = self.commands.get(&target).filter(|(save, _)| *save == self.save) {
+            return commands.clone();
+        }
+        let Some(project) = host::project_of(path) else { return Rc::default() };
+        let commands = Rc::new(commands::read(&target, &ProjectFiles { project: &project, tex: Vec::new() }));
+        self.commands.insert(target, (self.save, commands.clone()));
+        commands
     }
 
     /// Something in the project was saved after the document's last compile began.
@@ -1664,6 +1725,76 @@ mod tests {
     }
 
     /// a.tex has line 3 at the top of page 1 and line 5 on page 2; ch/one.tex has line 7 below; then a package.
+    /// The card at the first `at` in the open file, whose text on disk may differ.
+    fn card(main: &mut Main, path: &str, text: &str, at: &str) -> Option<Hover> {
+        let doc = hover::Document { path: path.into(), language: "latex".into(), version: 1, text: text.to_owned() };
+        main.hover(&doc, openidea_plugin::text::position(text, text.find(at).expect(at)))
+    }
+
+    fn drawn(tex: &str) -> String {
+        format!("```math\n{tex}\n```")
+    }
+
+    #[test]
+    fn a_formula_is_drawn_with_unsaved_changes() {
+        let (_mock, mut main) = (ide(), Main::default());
+        let hover = card(&mut main, "/project/abc.tex", "One\nế $$a\n+b$$ two", "+b").unwrap();
+        assert_eq!(hover.markdown, drawn("a\n+b"));
+        assert_eq!(hover.range, Some(Range::new(Position::new(1, 2), Position::new(2, 4))));
+        assert!(card(&mut main, "/project/abc.tex", "One\nế $$a\n+b$$ two", "One").is_none());
+    }
+
+    #[test]
+    fn a_chapter_uses_its_documents_commands() {
+        let (mock, mut main) = (compiled_ide(), Main::default());
+        mock.add_file_bytes("/project/own.sty", br"\newcommand{\x}{own}");
+        let text = "\\documentclass{article}\n\\usepackage{own}\\newcommand{\\y}{main}\\include{ch/one}\n";
+        mock.add_file_bytes("/project/a.tex", text.as_bytes());
+        let hover = card(&mut main, "/project/ch/one.tex", r"$$\x\y$$", "x").unwrap();
+        assert_eq!(hover.markdown, drawn("\\def\\x{own}\\def\\y{main}\n\\x\\y"));
+    }
+
+    #[test]
+    fn commands_are_read_when_the_cursor_rests() {
+        let (mock, mut main) = (ide(), Main::default());
+        let define = |body: &str| {
+            let text = format!("\\documentclass{{article}}\\newcommand{{\\x}}{{{body}}}");
+            mock.add_file_bytes("/project/abc.tex", text.as_bytes());
+        };
+        let shown = |main: &mut Main| card(main, "/project/abc.tex", r"$$\x$$", "x").unwrap().markdown;
+        define("1");
+        point_at(&mut main, &mock, "/project/abc.tex", 0);
+        define("2");
+        assert_eq!(shown(&mut main), drawn("\\def\\x{1}\n\\x"), "nothing is read for the card itself");
+        save(&mut main, &mock, "/project/abc.tex");
+        assert_eq!(shown(&mut main), drawn("\\def\\x{2}\n\\x"));
+        // Another program can change files too; a page that opens says so.
+        define("3");
+        send(&mut main, &mock, json!({"op": "open", "from": "p"}));
+        define("4");
+        assert_eq!(shown(&mut main), drawn("\\def\\x{3}\n\\x"));
+    }
+
+    #[test]
+    fn a_new_main_file_brings_its_commands() {
+        let (mock, mut main) = (compiled_ide(), Main::default());
+        mock.add_file_bytes("/project/abc.tex", br"\documentclass{article}\newcommand{\x}{abc}");
+        let shown = |main: &mut Main| card(main, "/project/ch/one.tex", r"$$\x$$", "x").unwrap().markdown;
+        assert_eq!(shown(&mut main), drawn("\\x"));
+        mock.open_editor("/project/abc.tex", "latex", DOC, &[]);
+        main.run_command("set-main", &mock.invocation(), None).unwrap();
+        assert_eq!(shown(&mut main), drawn("\\def\\x{abc}\n\\x"));
+        main.run_command("clear-main", &mock.invocation(), None).unwrap();
+        assert_eq!(shown(&mut main), drawn("\\x"));
+    }
+
+    #[test]
+    fn a_file_without_a_project_still_has_cards() {
+        let (mock, mut main) = (ide(), Main::default());
+        mock.set_project_root(None);
+        assert_eq!(card(&mut main, "/other/x.tex", "$$a$$", "a").unwrap().markdown, drawn("a"));
+    }
+
     const PAGES: &str = "{1\n(1,3:100p,100p:200p,10p,2p\nx1,3:120p,100p\n)\n(2,7:100p,200p:200p,10p,2p\nx2,7:120p,200p\n)\n\
         Input:3:/texlive/tex/article.cls\n(3,9:100p,300p:200p,10p,2p\nx3,9:120p,300p\n)\n}1\n\
         {2\n(1,5:100p,100p:200p,10p,2p\nx1,5:120p,100p\n)\n}2\n";

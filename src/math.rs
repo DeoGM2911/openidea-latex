@@ -437,7 +437,8 @@ mod tests {
 
     #[test]
     fn an_unfinished_formula_has_no_card() {
-        for none in ["$‸x", "$‸x\n\ny$", "\\[‸x\n\\end{a}", "\\begin{align}‸a", "\\(‸a", "$$‸a$", "$‸x\r\n \t\r\ny$"] {
+        for none in ["$‸x", "$‸x\n\ny$", "\\[‸x\n\\end{a}", "\\begin{align}‸a", "\\(‸a", "$$‸a$", "$‸x\r\n \t\r\ny$"]
+        {
             assert_eq!(body(none), None, "{none}");
         }
         assert_eq!(body("$x and\n\n$‸y$").as_deref(), Some("y"));
@@ -512,7 +513,8 @@ mod tests {
 
     #[test]
     fn skips_groups() {
-        for (text, end) in [("{a}b", Some(3)), ("{a{b}\\}}c", Some(8)), ("{a%}\n}", Some(6)), ("{a", None), ("a", None)] {
+        for (text, end) in [("{a}b", Some(3)), ("{a{b}\\}}c", Some(8)), ("{a%}\n}", Some(6)), ("{a", None), ("a", None)]
+        {
             assert_eq!(skip_group(text, 0), end, "{text}");
         }
         assert_eq!(skip_group("a", 5), None);
