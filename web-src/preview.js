@@ -42,8 +42,8 @@ function loaded() {
 }
 
 function onReveal(message) {
-  // Without room to show it, no answer: the plugin then says that the preview is hidden.
-  if (message.target !== state?.target || !find("pages").clientHeight) return;
+  // Without a PDF or room to show it, no answer: the plugin then says that the preview is hidden.
+  if (message.target !== state?.target || !find("pages").clientHeight || !(loading || viewer.pageCount)) return;
   send({ op: "revealed", id: message.id });
   reveal = message;
   if (!loading) loaded();

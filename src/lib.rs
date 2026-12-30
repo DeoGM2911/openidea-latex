@@ -38,6 +38,10 @@ const MOST_PDF_BYTES: u64 = 16 << 20;
 const ANSWER_MS: u32 = 1000;
 /// Starts the name of the timer that waits for that answer.
 const REVEAL: &str = "reveal-";
+/// Packed sync files above this size are read in a task, which OpenIDEA gives more time.
+const LARGE_SYNC: usize = 1 << 20;
+/// Starts the key of a document's [`Places`].
+const PLACES: &str = "out:";
 const CARET_KEY: &str = "caret";
 const DARK_KEY: &str = "dark";
 const NO_LINK: &str = "This PDF has no link to its source. Compile it here first.";
@@ -331,8 +335,14 @@ impl Main {
         let Some(caret) = self.caret.as_ref().filter(|caret| same(&normalize(&caret.path), &open)) else {
             return Ok(Some("Click in the text first, then try again.".into()));
         };
-        let area = read_sync(&project, &pdf_path(&target))
-            .and_then(|sync| synctex::area_of(&sync, &open, caret.line + 1).map_err(sync_fault));
+        let pdf = pdf_path(&target);
+        if project.stat(&pdf).is_ok_and(|stat| stat.size > MOST_PDF_BYTES) {
+            return Ok(Some("This PDF is too large for the side preview, so the place can't be shown.".into()));
+        }
+        let area = read_sync(&project, &pdf).and_then(|sync| {
+            let _task = allow_time(&sync);
+            synctex::area_of(&sync, folder(&target), &open, caret.line + 1).map_err(sync_fault)
+        });
         let area = match area {
             Ok(Some(area)) => area,
             Ok(None) => return Ok(Some("Nothing from this line is in the PDF.".into())),
@@ -569,28 +579,50 @@ fn open_source(ctx: &Invocation, pdf: &str, click: &Value) -> Result<Option<Stri
     let project = ctx.project().ok_or("Open a project first.")?;
     let place = |key: &str| click[key].as_f64().ok_or_else(|| format!("the page sent no {key}"));
     let (page, x, y) = (place("page")? as u32, place("x")?, place("y")?);
-    let spot = read_sync(&project, pdf).and_then(|sync| synctex::source_at(&sync, page, x, y).map_err(sync_fault));
+    let spot = read_sync(&project, pdf).and_then(|sync| {
+        let _task = allow_time(&sync);
+        synctex::source_at(&sync, page, x, y).map_err(sync_fault)
+    });
     let spot = match spot {
         Ok(Some(spot)) => spot,
         Ok(None) => return Ok(None),
         Err(message) => return Ok(Some(message.into())),
     };
-    let file = if project.exists(&spot.file).unwrap_or(false) {
-        spot.file
-    } else {
-        // Its folder was moved, or has letters that the sync file does not tell.
-        let files = ProjectFiles::new(&project)?;
-        let mut alike = files.tex.iter().filter(|file| synctex::names(&spot.file, &spot.root, file));
-        match (alike.next(), alike.next()) {
-            (Some(file), None) => file.clone(),
-            _ => {
-                let name = file_name(&spot.file);
-                return Ok(Some(format!("This part comes from a file outside the project: {name}.")));
-            }
-        }
+    let Some(file) = find_source(&project, pdf, &spot)? else {
+        let name = file_name(&spot.file);
+        return Ok(Some(format!("This part comes from a file outside the project: {name}.")));
     };
     host::open_location(&file, spot.line.saturating_sub(1), 0)?;
     Ok(None)
+}
+
+/// The project's file that a sync file means, though the project may have been moved or copied since.
+fn find_source(project: &Project, pdf: &str, spot: &synctex::Spot) -> Result<Option<String>, Error> {
+    let now = synctex::moved(&spot.file, &spot.root, &document_folder(pdf));
+    if project.exists(&now).unwrap_or(false) {
+        return Ok(Some(now));
+    }
+    let files = ProjectFiles::new(project)?;
+    let only = |fits: &dyn Fn(&str) -> bool| {
+        let mut found = files.tex.iter().filter(|file| fits(file));
+        found.next().filter(|_| found.next().is_none()).cloned()
+    };
+    // The sync file does not tell letters outside the system's code page.
+    Ok(only(&|file| synctex::is_like(&now, file))
+        .or_else(|| project.exists(&spot.file).unwrap_or(false).then(|| spot.file.clone()))
+        .or_else(|| only(&|file| synctex::names(&spot.file, &spot.root, file))))
+}
+
+/// The folder of the document that was compiled to `pdf`: the PDF's own, unless latexmk is configured otherwise.
+fn document_folder(pdf: &str) -> String {
+    let moved = host::storage::keys(PLACES).unwrap_or_default();
+    let target = moved.iter().filter_map(|key| key.strip_prefix(PLACES)).find(|target| same(&pdf_path(target), pdf));
+    folder(target.unwrap_or(pdf)).to_owned()
+}
+
+/// Lets a call that reads `sync` go on for as long as it needs. Hold on to what it returns.
+fn allow_time(sync: &[u8]) -> Option<Task> {
+    (sync.len() > LARGE_SYNC).then(|| host::begin_task("Finding the place in the PDF", false))
 }
 
 /// The sync file that LaTeX wrote beside `pdf`, or why there is none to use.
@@ -829,7 +861,7 @@ fn failed_key(target: &str) -> String {
 }
 
 fn places_key(target: &str) -> String {
-    format!("out:{target}")
+    format!("{PLACES}{target}")
 }
 
 fn view_key(pdf: &str) -> String {
@@ -1586,6 +1618,7 @@ mod tests {
             mock.add_file_bytes(path, text.as_bytes());
         }
         mock.add_file_bytes("/project/a.synctex.gz", &synctex::tests::pack_in("/project", PAGES));
+        mock.add_file_bytes("/project/a.pdf", PDF);
         mock
     }
 
@@ -1746,6 +1779,80 @@ mod tests {
         mock.add_file_bytes("/project/a.synctex.gz", &synctex::tests::pack_in("/before/project", PAGES));
         send(&mut main, &mock, jump(195));
         assert_eq!(mock.opened_locations(), [("/project/ch/one.tex".into(), 6, 0)]);
+    }
+
+    #[test]
+    fn a_copy_inside_the_project_opens_and_shows_its_own_files() {
+        let (mock, mut main) = (compiled_ide(), Main::default());
+        for path in ["/project/v2/a.tex", "/project/v2/ch/one.tex"] {
+            open_document(&mock, path);
+        }
+        // Compiled in /project, then copied; that folder is still there.
+        mock.add_file_bytes("/project/v2/a.synctex.gz", &synctex::tests::pack_in("/project", PAGES));
+        let click = json!({"op": "jump", "from": "p", "pdf": "/project/v2/a.pdf", "page": 1, "x": 150, "y": 195});
+        send(&mut main, &mock, click);
+        assert_eq!(mock.opened_locations(), [("/project/v2/ch/one.tex".into(), 6, 0)]);
+    }
+
+    #[test]
+    fn after_a_move_files_of_one_name_are_told_apart() {
+        let (mock, mut main) = (compiled_ide(), Main::default());
+        mock.add_file_bytes("/project/a.synctex.gz", &synctex::tests::pack_in("/before", PAGES));
+        // Both end like the document's old path.
+        open_document(&mock, "/project/ch/a.tex");
+        send(&mut main, &mock, jump(95));
+        assert_eq!(mock.opened_locations(), [("/project/a.tex".into(), 2, 0)]);
+        assert!(told(&mock).is_empty());
+        let gz = synctex::tests::pack_in("/before", PAGES);
+        assert_eq!(synctex::area_of(&gz, "/project", "/project/x/ch/one.tex", 1), Ok(None));
+        assert!(synctex::area_of(&gz, "/project", "/project/ch/one.tex", 1).unwrap().is_some());
+    }
+
+    #[test]
+    fn a_pdf_in_an_output_folder_finds_the_moved_source() {
+        let (mock, mut main) = (compiled_ide(), Main::default());
+        open_document(&mock, "/project/ch/a.tex");
+        mock.add_file_bytes("/project/out/a.synctex.gz", &synctex::tests::pack_in("/before", PAGES));
+        host::storage::set("out:/project/a.tex", &json!({"pdf": "out", "log": ""}).to_string()).unwrap();
+        let click = json!({"op": "jump", "from": "p", "pdf": "/project/out/a.pdf", "page": 1, "x": 150, "y": 95});
+        send(&mut main, &mock, click);
+        assert_eq!(mock.opened_locations(), [("/project/a.tex".into(), 2, 0)]);
+    }
+
+    // OpenIDEA stops a call after five seconds or five billion instructions, unless it shows a task.
+    #[test]
+    fn a_large_sync_file_is_read_in_a_task() {
+        let (mock, mut main) = (compiled_ide(), Main::default());
+        point_at(&mut main, &mock, "/project/a.tex", 2);
+        show(&mut main, &mock);
+        send(&mut main, &mock, jump(95));
+        assert!(mock.tasks().is_empty(), "a small one needs none");
+        let mut random = 7u32;
+        let noise: String = (0..300_000)
+            .map(|_| {
+                random = random.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                format!("z{random}\n")
+            })
+            .collect();
+        let gz = synctex::tests::pack_in("/project", &format!("{noise}{PAGES}"));
+        assert!(gz.len() > LARGE_SYNC, "{}", gz.len());
+        mock.add_file_bytes("/project/a.synctex.gz", &gz);
+        assert_eq!(show(&mut main, &mock), None);
+        assert_eq!(mock.tasks().len(), 1);
+        send(&mut main, &mock, jump(95));
+        assert_eq!(mock.tasks().len(), 2);
+        assert!(mock.tasks().iter().all(|task| task.ended));
+        assert_eq!(mock.opened_locations().len(), 2);
+    }
+
+    #[test]
+    fn a_pdf_the_preview_cannot_show_is_explained() {
+        let (mock, mut main) = (compiled_ide(), Main::default());
+        point_at(&mut main, &mock, "/project/a.tex", 2);
+        mock.add_file("/project/a.pdf", &" ".repeat(MOST_PDF_BYTES as usize + 1));
+        let expected = "This PDF is too large for the side preview, so the place can't be shown.";
+        assert_eq!(show(&mut main, &mock).as_deref(), Some(expected));
+        assert!(reveals(&mock).is_empty());
     }
 
     #[test]

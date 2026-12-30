@@ -243,9 +243,13 @@ impl<'a> Reader<'a> {
                 }
             }
             "verb" | "lstinline" => {
+                if name == "lstinline" {
+                    self.options();
+                }
                 if let Some(quote) = self.rest.chars().next() {
                     let rest = &self.rest[quote.len_utf8()..];
-                    self.rest = rest.split_once(if quote == '{' { '}' } else { quote }).map_or("", |(_, rest)| rest);
+                    let end = if quote == '{' { closing(rest, '{', '}') } else { rest.find(quote) };
+                    self.rest = end.and_then(|end| rest.get(end + quote.len_utf8()..)).unwrap_or_default();
                 }
             }
             "def" | "gdef" | "edef" => {
@@ -351,8 +355,12 @@ impl<'a> Reader<'a> {
 
     /// Skips `[…]`, as many as there are.
     fn options(&mut self) {
+        /// Longer than any real option. Without a limit, many open brackets would each be looked for to the end.
+        const LONGEST: usize = 2000;
         while let Some(rest) = self.rest.strip_prefix('[') {
-            let Some(end) = closing(rest, '[', ']') else { return };
+            let near = rest.char_indices().nth(LONGEST).map_or(rest, |(end, _)| &rest[..end]);
+            let near = near.split("\n\n").next().unwrap_or_default();
+            let Some(end) = closing(near, '[', ']') else { return };
             self.rest = &rest[end + 1..];
         }
     }
@@ -454,6 +462,7 @@ mod tests {
             (r"\cite[see][p. 3]{k} \ref{a} \label{c d} \hspace{1cm} w", (1, 0, 0)),
             ("a % b c\nd", (2, 0, 0)),
             (r"50\% off", (2, 0, 0)),
+            (r"a \lstinline[language=C]{int x} b \lstinline{f{}(y)} c \lstinline!z w! d", (4, 0, 0)),
             (r"a \\[2pt] b \\*[1 cm] c", (3, 0, 0)),
         ] {
             assert_eq!(body(tex), expected, "{tex}");
@@ -482,6 +491,14 @@ mod tests {
     #[test]
     fn a_figure_counts_only_its_caption() {
         assert_eq!(body("a\n\\begin{table}[h]\\centering\\caption[c]{One two}\\label{t}\\end{table} b"), (2, 0, 2));
+    }
+
+    #[test]
+    fn many_unclosed_brackets_are_read_in_time() {
+        let start = std::time::Instant::now();
+        assert_eq!(body(&r"\a[".repeat(100_000)), (0, 0, 0));
+        assert_eq!(body("\\a[b\n\nc d"), (3, 0, 0), "an option never goes over an empty line");
+        assert!(start.elapsed().as_secs() < 4, "{:?}", start.elapsed());
     }
 
     #[test]

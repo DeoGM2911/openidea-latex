@@ -217,7 +217,7 @@ fn jumps_agree_with_synctex() {
                     let real = slashes(&dir.join(file));
                     for line in 1..=text.lines().count() as u32 {
                         let told = synctex(&dir, &["view", "-i", &format!("{line}:1:{file}"), "-o", "build/a.pdf"]);
-                        let ours = area_of(&gz, &real, line).unwrap();
+                        let ours = area_of(&gz, &slashes(&dir), &real, line).unwrap();
                         let tops: Vec<(f64, f64)> =
                             told.iter().map(|p| (number(p, "Page"), number(p, "v") - number(p, "H"))).collect();
                         // For a line that prints nothing it can choose the page number at the foot.
@@ -234,8 +234,10 @@ fn jumps_agree_with_synctex() {
                             let lines: Vec<&str> = text.lines().collect();
                             let above = (1..line).rev().find(|n| !silent(lines[*n as usize - 1]));
                             let below = (line..=lines.len() as u32).find(|n| !silent(lines[*n as usize - 1]));
-                            let near =
-                                [above, below].into_iter().flatten().filter_map(|n| area_of(&gz, &real, n).unwrap());
+                            let near = [above, below]
+                                .into_iter()
+                                .flatten()
+                                .filter_map(|n| area_of(&gz, &slashes(&dir), &real, n).unwrap());
                             let tops: Vec<(u32, f64)> = near.map(|area| (area.page, area.y)).collect();
                             assert!(tops.contains(&(our_page, y)), "{name} {file}:{line}: {ours:?} {tops:?}");
                             continue;
@@ -285,7 +287,7 @@ fn a_long_document_is_read_in_time() {
     // The best of three: another program can slow down any one of them.
     for _ in 0..3 {
         let start = std::time::Instant::now();
-        let area = area_of(&gz, &slashes(&dir.join("a.tex")), 6001).unwrap().unwrap();
+        let area = area_of(&gz, &slashes(&dir), &slashes(&dir.join("a.tex")), 6001).unwrap().unwrap();
         let there = start.elapsed().as_secs_f64();
         let spot = source_at(&gz, area.page, area.x + 5.0, area.y + 5.0).unwrap().unwrap();
         let back = start.elapsed().as_secs_f64() - there;
@@ -384,4 +386,171 @@ fn words_are_close_to_texcount() {
         let allowed = if total < 50 { 1 } else { total / 50 };
         assert!(ours.total().abs_diff(total) <= allowed, "{}: {theirs:?} {ours:?}", tex.display());
     }
+}
+
+/// A document in which every word writes down its source line and where it is printed.
+struct Printed {
+    tex: String,
+    /// The source lines with words, and what they are part of.
+    lines: Vec<(u32, &'static str)>,
+    random: u32,
+}
+
+impl Printed {
+    fn new() -> Self {
+        let tex = r"\documentclass{article}
+\usepackage{geometry}
+\newwrite\pos\immediate\openout\pos=\jobname.pos
+\makeatletter
+\@ifundefined{pdfsavepos}{\let\pdfsavepos\savepos\let\pdflastxpos\lastxpos\let\pdflastypos\lastypos}{}
+\protected\def\M#1{\leavevmode\pdfsavepos\write\pos{#1 \number\count0 \space\number\pdflastxpos \space\number\pdflastypos}}
+\makeatother
+\begin{document}
+\immediate\write\pos{\number\dimexpr\paperheight}
+";
+        Self { tex: tex.into(), lines: Vec::new(), random: 7 }
+    }
+
+    fn pick(&mut self, from: u32, to: u32) -> u32 {
+        self.random = self.random.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        from + (self.random >> 16) % (to - from + 1)
+    }
+
+    fn raw(&mut self, line: &str) {
+        self.tex += line;
+        self.tex += "\n";
+    }
+
+    /// One source line of `count` words between `before` and `after`.
+    fn words(&mut self, kind: &'static str, before: &str, count: u32, after: &str) {
+        let line = self.tex.lines().count() as u32 + 1;
+        self.lines.push((line, kind));
+        let words: Vec<String> = (0..count)
+            .map(|_| {
+                let letters = "etaoinshrdlucmfw".as_bytes();
+                let length = self.pick(2, 9);
+                let word: String = (0..length).map(|_| letters[self.pick(0, 15) as usize] as char).collect();
+                format!("\\M{{{line}}}{word}")
+            })
+            .collect();
+        self.raw(&format!("{before}{}{after}", words.join(" ")));
+    }
+
+    fn paragraph(&mut self) {
+        for _ in 0..self.pick(1, 8) {
+            let count = self.pick(4, 22);
+            self.words("text", "", count, "");
+        }
+    }
+
+    fn items(&mut self) {
+        for _ in 0..self.pick(2, 5) {
+            let count = self.pick(3, 40);
+            self.words("item", r"\item ", count, "");
+            if self.pick(0, 3) == 0 {
+                self.words("text", "", 9, "");
+            }
+        }
+    }
+
+    fn ordinary() -> Self {
+        let mut doc = Self::new();
+        for part in 0..14 {
+            let count = doc.pick(2, 5);
+            doc.words("heading", r"\section{", count, "}");
+            if part % 3 == 0 {
+                doc.raw("");
+            }
+            doc.paragraph();
+            doc.raw("");
+            doc.paragraph();
+            // Without an empty line the heading ends the paragraph.
+            doc.words("heading", r"\subsection{", 3, "}");
+            doc.paragraph();
+            doc.raw(r"\begin{itemize}");
+            doc.items();
+            if part % 2 == 0 {
+                doc.raw(r"\begin{enumerate}");
+                doc.items();
+                doc.raw(r"\end{enumerate}");
+            }
+            doc.raw(r"\end{itemize}");
+            doc.paragraph();
+            doc.raw("");
+            doc.raw(r"\begin{table}[ht]");
+            doc.raw(r"\centering");
+            if part % 2 == 0 {
+                doc.words("caption", r"\caption{", 4, "}");
+            }
+            doc.raw(r"\begin{tabular}{ll}");
+            doc.words("row", "", 2, r" & x\\");
+            doc.words("row", "", 2, r" & y\\");
+            doc.raw(r"\end{tabular}");
+            if part % 2 == 1 {
+                let count = doc.pick(3, 30);
+                doc.words("caption", r"\caption{", count, "}");
+            }
+            doc.raw(r"\end{table}");
+            doc.paragraph();
+            doc.raw("");
+        }
+        doc.raw(r"\end{document}");
+        doc
+    }
+}
+
+#[test]
+#[ignore = "needs TeX"]
+fn jumps_land_on_the_printed_words() {
+    let doc = &Printed::ordinary();
+    std::thread::scope(|scope| {
+        for (engine, name) in
+            [(Engine::PdfLatex, "pdflatex"), (Engine::XeLatex, "xelatex"), (Engine::LuaLatex, "lualatex")]
+        {
+            scope.spawn(move || {
+                let dir = folder(&format!("printed-{name}"));
+                std::fs::write(dir.join("a.tex"), &doc.tex).unwrap();
+                assert!(latexmk(&dir, &compile_args(engine, "a.tex", None)), "{name}");
+                let gz = std::fs::read(dir.join("a.synctex.gz")).unwrap();
+                let real = slashes(&dir.join("a.tex"));
+                let points = |units: f64| units / 65536.0 / 72.27 * 72.0;
+                let told = std::fs::read_to_string(dir.join("a.pos")).unwrap();
+                let height = points(told.lines().next().unwrap().parse().unwrap());
+                // Source line, page, and the baseline's start from the top left.
+                let words: Vec<(u32, u32, f64, f64)> = told
+                    .lines()
+                    .skip(1)
+                    .map(|line| line.split(' ').map(|n| n.parse::<f64>().unwrap()).collect::<Vec<_>>())
+                    .map(|n| (n[0] as u32, n[1] as u32, points(n[2]), height - points(n[3])))
+                    .collect();
+                let mut wrong = Vec::new();
+                for (line, kind) in &doc.lines {
+                    let printed: Vec<_> = words.iter().filter(|word| word.0 == *line).collect();
+                    let (_, page, _, y) = *printed[0];
+                    let area = area_of(&gz, &slashes(&dir), &real, *line).unwrap().unwrap();
+                    let below = area.y + area.height - y;
+                    let right = match *kind {
+                        // One word at the end of the printed line above can go unseen. The rest of the source line is
+                        // then marked, one line below or on the next page.
+                        "text" => (area.page == page && (-1.0..16.0).contains(&below)) || area.page == page + 1,
+                        // XeLaTeX has the end of a row belong to the next one.
+                        "row" => area.page == page && (-23.0..5.0).contains(&below),
+                        _ => area.page == page && y > area.y - 1.0 && below > -1.0,
+                    };
+                    if !right {
+                        wrong.push(format!("{kind} {line} is on page {page} at {y:.0}, marked: {area:.0?}"));
+                    }
+                    // The first word of each printed line, and the last one.
+                    let ends = printed.windows(2).filter(|two| two[0].3 != two[1].3).flat_map(|two| [two[0], two[1]]);
+                    for (_, page, x, y) in [printed[0]].into_iter().chain(ends) {
+                        let spot = source_at(&gz, *page, x + 3.0, y - 2.0).unwrap();
+                        if spot.as_ref().is_none_or(|spot| spot.line.abs_diff(*line) > 1) {
+                            wrong.push(format!("{kind} {line}, clicked on page {page} at {x:.0}, {y:.0}: {spot:?}"));
+                        }
+                    }
+                }
+                assert!(wrong.is_empty(), "{name}: {} wrong\n{}", wrong.len(), wrong.join("\n"));
+            });
+        }
+    });
 }

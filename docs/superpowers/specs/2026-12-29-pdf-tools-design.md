@@ -74,6 +74,7 @@ When a jump can't be made, a short message says why:
 | --- | --- |
 | No sync file (a PDF from elsewhere) | This PDF has no link to its source. Compile it here first. |
 | Nothing of this file or place is in the PDF | Nothing from this line is in the PDF. |
+| The PDF is over 16 MB (added after the review) | This PDF is too large for the side preview, so the place can't be shown. |
 | The preview is hidden | Show the PDF preview first. |
 | The cursor was never placed in this file | Click in the text first, then try again. |
 | The source is outside the project, such as a package | This part comes from a file outside the project: *name*. |

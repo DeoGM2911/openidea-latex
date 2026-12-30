@@ -22,6 +22,7 @@ Three\newpage
 ${added}\end{document}`;
 const documents = {
   paper: paper("Five"),
+  frequent: paper(String.raw`\section{Fourth} ${"zz ".repeat(600)}`),
   longer: paper(String.raw`\section{Fourth} Five and more`),
   short: String.raw`\documentclass{article}\begin{document}Hi\end{document}`,
   long: String.raw`\documentclass{article}\begin{document}1\newpage 2\newpage 3\newpage 4\newpage 5\end{document}`,
@@ -549,7 +550,41 @@ async function checkReveal(page, show) {
   await page.run(`${scrollTop} = 0; window.old = document.querySelector(".slot"); stand.file = "/pdf/longer.pdf";
     stand.state({ hasPdf: true, status: "running" }); stand.state({ hasPdf: true }); ${reveal(3, { page: 5 })}`);
   check("a jump while the PDF loads is answered at once", await answered(3));
-  check("and done once it is drawn", await page.until(`document.querySelector(".slot") !== old && (${mark})?.page === 5`));
+  const drawn =  await page.until(`document.querySelector(".slot") !== old && (${mark})?.page === 5`);
+  check("and done once it is drawn", drawn);
+
+  await show("frequent");
+  await page.press("Control+f");
+  await page.type("zz");
+  const count = `document.querySelector("#find-count").textContent`;
+  await page.until(`${count} === "1 of 600"`);
+  await page.press("Shift+Enter");
+  await page.until(`${count} === "600 of 600"`);
+  await page.run(`{ const read = stand.read; stand.read = async () => new Uint8Array([...(await read()), 10]); }`);
+  const start = Date.now();
+  await show("frequent");
+  await page.until(`${count}.endsWith("of 600")`);
+  await pause(300);
+  await page.run("1");
+  const took = Date.now() - start;
+  check("a refresh is quick with many matches", took < 3000, took);
+  await page.press("Escape");
+}
+
+/** A page that has no PDF to show does not answer a jump, so that the plugin can say so. */
+async function checkNoPdf() {
+  const page = await openPreview();
+  await page.run(`openidea.postMessage = (text) => {
+    const message = JSON.parse(text);
+    stand.sent.push(message);
+    if (message.op !== "load") return;
+    stand.say({ op: "unreadable", to: message.from, pdf: message.pdf, message: "It is too large.", tooLarge: true });
+  }`);
+  await page.run(`stand.state({ hasPdf: true })`);
+  await page.run(`stand.say({ op: "reveal", id: 9, target: "/p/abc.tex", page: 1, x: 1, y: 1, width: 9, height: 9 })`);
+  await pause(200);
+  const answered = await page.run(`stand.sent.some((message) => message.op === "revealed")`);
+  check("without a PDF on screen a jump is not answered", !answered);
 }
 
 async function checkTabTools() {
@@ -595,7 +630,7 @@ setTimeout(() => {
 }, 100_000).unref();
 
 try {
-  const all = await Promise.allSettled([checkTab(), checkPreview(), checkTabTools(), checkPreviewTools(), checkTabClicks(), checkPreviewClicks()]);
+  const all = await Promise.allSettled([checkTab(), checkPreview(), checkTabTools(), checkPreviewTools(), checkTabClicks(), checkPreviewClicks(), checkNoPdf()]);
   for (const { reason } of all) if (reason) throw reason;
 } catch (error) {
   check("the checks run to their end", false, error.stack);

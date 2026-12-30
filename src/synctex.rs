@@ -1,6 +1,6 @@
 //! SyncTeX data: which source line made a place in the PDF, and the other way round.
 
-use crate::target::{folder, normalize};
+use crate::target::{folder, normalize, same};
 use flate2::bufread::GzDecoder;
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read};
@@ -32,16 +32,24 @@ pub enum Fault {
     TooLarge,
 }
 
+// TeX breaks a paragraph into printed lines at its end, and then reads some words again. The first word of a printed line
+// can so carry a much later source line than it has. Along a printed line the source lines only grow, so a record that is
+// followed by one of an earlier line of the same file is doubtful.
+
 /// The source of the text at a point of a page; `None` on blank paper.
 pub fn source_at(gz: &[u8], page: u32, x: f64, y: f64) -> Result<Option<Spot>, Fault> {
     /// Text lines are chosen from this far away, so that a click between two of them counts.
     const NEAR: f64 = 10.0;
+    /// No printed line has as many records.
+    const MOST: usize = 10_000;
     struct Open {
         shape: Option<Shape>,
         own: Source,
-        /// The record nearest to the point, and how far it is.
-        nearest: Option<(f64, Source)>,
+        /// How far each record is from the point; only for boxes near it.
+        records: Vec<(f64, Source)>,
     }
+    let away = |shape: &Shape| (shape.top - y).max(y - shape.bottom).max(0.0);
+    let is_near = |shape: &Shape| x >= shape.left && x <= shape.right && away(shape) <= NEAR;
     let mut open: Vec<Open> = Vec::new();
     // Lower is better: a box around the point by its size, then others by their distance.
     let mut best: Option<((bool, f64), Source)> = None;
@@ -51,29 +59,44 @@ pub fn source_at(gz: &[u8], page: u32, x: f64, y: f64) -> Result<Option<Spot>, F
             return;
         }
         match record {
-            Record::Open { shape, source } => open.push(Open { shape, own: source, nearest: None }),
+            Record::Open { shape, source } => open.push(Open { shape, own: source, records: Vec::new() }),
             Record::Point { source, x: at, .. } => {
-                if let Some(parent) = open.last_mut() {
-                    let distance = (at - x).abs();
-                    if parent.nearest.is_none_or(|(least, _)| distance < least) {
-                        parent.nearest = Some((distance, source));
-                    }
+                if let Some(Open { shape: Some(shape), own, records }) = open.last_mut()
+                    && is_near(shape)
+                    && records.len() < MOST
+                    // What fills a paragraph's last line has the line after it.
+                    && (source != *own || at < shape.right - 0.5)
+                {
+                    records.push(((at - x).abs(), source));
                 }
             }
             Record::Close => {
-                let Some(Open { shape: Some(shape), own, nearest }) = open.pop() else { return };
-                if x < shape.left || x > shape.right {
+                let Some(Open { shape: Some(shape), own, records }) = open.pop() else { return };
+                if !is_near(&shape) {
                     return;
                 }
-                let away = (shape.top - y).max(y - shape.bottom).max(0.0);
+                let away = away(&shape);
                 let rank = if away == 0.0 {
                     (false, (shape.right - shape.left) * (shape.bottom - shape.top))
                 } else {
                     (true, away)
                 };
-                if away <= NEAR && best.is_none_or(|(least, _)| rank < least) {
-                    best = Some((rank, nearest.map_or(own, |(_, source)| source)));
+                if best.is_some_and(|(least, _)| least <= rank) {
+                    return;
                 }
+                let mut nearest: Option<(f64, Source)> = None;
+                let mut earliest: Option<Source> = None;
+                for (distance, source) in records.into_iter().rev() {
+                    if earliest.is_some_and(|after| after.tag == source.tag && after.line < source.line) {
+                        continue;
+                    }
+                    earliest = Some(source);
+                    // The first of two at the same place, as they were read backwards.
+                    if nearest.is_none_or(|(least, _)| distance <= least) {
+                        nearest = Some((distance, source));
+                    }
+                }
+                best = Some((rank, nearest.map_or(own, |(_, source)| source)));
             }
         }
     })?;
@@ -84,37 +107,126 @@ pub fn source_at(gz: &[u8], page: u32, x: f64, y: f64) -> Result<Option<Spot>, F
     }))
 }
 
-/// Where `line` of `file` first is in the PDF, or the first later line that is.
-pub fn area_of(gz: &[u8], file: &str, line: u32) -> Result<Option<Area>, Fault> {
-    let mut open: Vec<(Option<Shape>, Source)> = Vec::new();
+/// How much a record says about where its line is printed; the best first.
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
+enum Trust {
+    Sure,
+    /// Followed by an earlier line.
+    Doubtful,
+    /// What fills a paragraph's last line ends at the margin, and has the line of the blank one after it.
+    Filler,
+}
+
+/// The best place of each file so far, with the rank that made it best.
+type Places = BTreeMap<u32, ((u32, Trust, bool), Area)>;
+
+/// Where `line` of `file` first is in the PDF, or the first later line that is. `home` is the document's folder now.
+pub fn area_of(gz: &[u8], home: &str, file: &str, line: u32) -> Result<Option<Area>, Fault> {
+    struct Open {
+        shape: Option<Shape>,
+        own: Source,
+        /// Where each wanted line begins in this box, as long as no earlier line follows.
+        rising: Vec<(Source, f64, bool)>,
+        /// Itself has text of lines before its own, as the printed lines of a paragraph have.
+        mixed: bool,
+        /// The last box inside this one that is `mixed`.
+        above: Option<Source>,
+    }
     // Inputs can come after their records, so the best place in every file is kept.
-    let mut best: BTreeMap<u32, ((u32, bool, bool), Area)> = BTreeMap::new();
-    let inputs = scan(gz, |page, record| match record {
-        Record::Open { shape, source } => open.push((shape, source)),
-        Record::Close => drop(open.pop()),
-        Record::Point { source, x, glue } => {
-            let Some((Some(shape), own)) = open.iter().rev().find(|(shape, _)| shape.is_some()).copied() else {
-                return;
-            };
-            // Headers and footers carry the line where the page was finished, as the page itself does.
-            if open.first().is_some_and(|(shape, page)| shape.is_none() && *page == own && own == source) {
-                return;
-            }
-            // What fills a paragraph's last line ends at the margin, and has the line of the blank one after it.
-            let filler = x >= shape.right - 0.5;
-            let x = if filler { shape.left } else { x };
-            // Glue can stand at the end of the line before, so a line's other records are better.
-            let rank = (source.line, filler, glue);
-            if source.line < line || best.get(&source.tag).is_some_and(|(least, _)| *least <= rank) {
-                return;
-            }
+    let mut best = Places::new();
+    let mut offer = |page, shape: Shape, (source, x, glue): (Source, f64, bool), trust| {
+        // Glue can stand at the end of the line before, so a line's other records are better.
+        let rank = (source.line, trust, glue);
+        if best.get(&source.tag).is_none_or(|(least, _)| rank < *least) {
             let (width, height) = ((shape.right - x).max(0.0), shape.bottom - shape.top);
             best.insert(source.tag, (rank, Area { page, x, y: shape.top, width, height }));
         }
+    };
+    let mut open: Vec<Open> = Vec::new();
+    let inputs = scan(gz, |page, record| match record {
+        Record::Open { shape, source } => {
+            open.push(Open { shape, own: source, rising: Vec::new(), mixed: false, above: None });
+        }
+        Record::Close => {
+            let Some(Open { shape: Some(shape), own, rising, mixed, .. }) = open.pop() else { return };
+            let parent = open.last_mut();
+            // The rest of a word can be all there is on a paragraph's last printed line.
+            let rest = parent.as_ref().is_some_and(|parent| parent.above == Some(own));
+            let trust = if rest && !mixed { Trust::Doubtful } else { Trust::Sure };
+            rising.into_iter().for_each(|record| offer(page, shape, record, trust));
+            if let (true, Some(parent)) = (mixed, parent) {
+                parent.above = Some(own);
+            }
+        }
+        Record::Point { source, x, glue } => {
+            if let Some(Open { own, mixed, .. }) = open.last_mut() {
+                *mixed |= own.tag == source.tag && source.line < own.line;
+            }
+            for Open { shape, rising, .. } in &mut open {
+                while let (Some(shape), Some(last)) = (*shape, rising.last().copied())
+                    && last.0.tag == source.tag
+                    && last.0.line > source.line
+                {
+                    offer(page, shape, last, Trust::Doubtful);
+                    rising.pop();
+                }
+            }
+            if source.line < line {
+                return;
+            }
+            // Headers and footers carry the line where the page was finished, as the page itself does.
+            let finish = open.first().filter(|page| page.shape.is_none()).map(|page| page.own);
+            let Some(Open { shape: Some(shape), own, rising, .. }) =
+                open.iter_mut().rev().find(|open| open.shape.is_some())
+            else {
+                return;
+            };
+            if finish == Some(*own) && *own == source {
+                return;
+            }
+            if x >= shape.right - 0.5 {
+                return offer(page, *shape, (source, shape.left, glue), Trust::Filler);
+            }
+            match rising.last_mut() {
+                Some(last) if last.0 == source => {
+                    if last.2 && !glue {
+                        *last = (source, x, glue);
+                    }
+                }
+                _ => rising.push((source, x, glue)),
+            }
+        }
     })?;
     let root = inputs.first().map_or("", |(_, path)| folder(path));
-    let tags = inputs.iter().filter(|(_, told)| names(told, root, file)).map(|(tag, _)| tag);
-    Ok(tags.filter_map(|tag| best.get(tag)).min_by_key(|(rank, _)| *rank).map(|(_, area)| *area))
+    let tags = inputs.iter().filter(|(_, told)| is_like(&moved(told, root, home), file)).map(|(tag, _)| tag);
+    let places = tags.filter_map(|tag| best.get(tag));
+    Ok(places.min_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal)).map(|(_, area)| *area))
+}
+
+/// Where the file `told` by a sync file is, now that the document is in `home` and no longer in `root`. The project may have
+/// been moved or copied since: what the two folders have in common at their end moved along.
+pub fn moved(told: &str, root: &str, home: &str) -> String {
+    let (mut from, mut to) = (root, home);
+    while let (Some((above_from, a)), Some((above_to, b))) = (from.rsplit_once('/'), to.rsplit_once('/'))
+        && matches(&a.to_lowercase(), &b.to_lowercase())
+    {
+        (from, to) = (above_from, above_to);
+    }
+    if is_like(from, to) {
+        return told.to_owned();
+    }
+    let rest = told.get(..from.len()).filter(|start| same(start, from)).map(|_| &told[from.len()..]);
+    match rest.filter(|rest| rest.starts_with('/')) {
+        Some(rest) => format!("{to}{rest}"),
+        None => told.to_owned(),
+    }
+}
+
+/// Whether the path `told` by a sync file can be the real `file`: letters may be missing in it.
+pub fn is_like(told: &str, file: &str) -> bool {
+    let (told, file) = (told.to_lowercase(), file.to_lowercase());
+    told.split('/').count() == file.split('/').count()
+        && told.split('/').zip(file.split('/')).all(|(a, b)| matches(a, b))
 }
 
 /// Whether the path `told` by a sync file whose document was in `root` can be the real `file`.
@@ -187,7 +299,7 @@ fn scan(gz: &[u8], mut each: impl FnMut(u32, Record)) -> Result<Vec<(u32, String
     let mut reader = BufReader::with_capacity(64 << 10, GzDecoder::new(gz).take(MOST + 1));
     let mut inputs = Vec::new();
     let (mut scale, mut offset) = (1.0, (0.0, 0.0));
-    let (mut read, mut page, mut last_y, mut forms, mut whole) = (0, 0, 0.0, 0u32, false);
+    let (mut read, mut page, mut last_x, mut last_y, mut forms, mut whole) = (0, 0, 0.0, 0.0, 0u32, false);
     let mut line = Vec::new();
     loop {
         line.clear();
@@ -237,7 +349,9 @@ fn scan(gz: &[u8], mut each: impl FnMut(u32, Record)) -> Result<Vec<(u32, String
                 let x = points(at.next().unwrap_or(0.0) * scale + offset.0);
                 let y =
                     if at.0.starts_with(b"=") { last_y } else { points(at.next().unwrap_or(0.0) * scale + offset.1) };
-                last_y = y;
+                // LuaTeX writes some kerns of a font late, and with any number for their file and line.
+                let late = kind == b'k' && y == last_y && x < last_x;
+                (last_x, last_y) = (x, y);
                 let mut length = || points(size.next().unwrap_or(0.0) * scale);
                 let (width, height, depth) = (length(), length(), length());
                 match kind {
@@ -249,6 +363,7 @@ fn scan(gz: &[u8], mut each: impl FnMut(u32, Record)) -> Result<Vec<(u32, String
                     b'[' => each(page, Record::Open { shape: None, source }),
                     // Indents and empty headers print nothing, and carry the line where the page was finished.
                     b'h' if height + depth == 0.0 => {}
+                    _ if late => {}
                     _ => each(page, Record::Point { source, x, glue: kind == b'g' }),
                 }
             }
@@ -364,16 +479,55 @@ pub(crate) mod tests {
 
     #[test]
     fn other_pages_are_ignored() {
-        let gz = pack(&format!("{LINE}{}", LINE.replace("{1", "{2").replace("}1", "}2").replace("x1,3", "x1,30")));
+        let gz = pack(&format!(
+            "{LINE}{}",
+            LINE.replace("{1", "{2").replace("}1", "}2").replace("x1,3", "x1,30").replace("x1,4", "x1,31")
+        ));
         assert_eq!(at(&gz, 1, 130.0, 95.0).unwrap().1, 3);
         assert_eq!(at(&gz, 2, 130.0, 95.0).unwrap().1, 30);
         assert_eq!(at(&gz, 3, 130.0, 95.0), None);
     }
 
+    /// Three printed lines of a paragraph on lines 3 to 5 that ended at line 6, and the next text of line 6.
+    const PARAGRAPH: &str = "{1\n[1,9:0p,700p:600p,700p,0\n\
+        (1,6:100p,100p:200p,10p,2p\nx1,3:120p,100p\nx1,4:280p,100p\n)\n\
+        (1,6:100p,112p:200p,10p,2p\nx1,6:120p,112p\nx1,4:140p,112p\nx1,5:200p,112p\n)\n\
+        (1,6:100p,124p:200p,10p,2p\nx1,6:110p,124p\nk1,6:300p,124p:190p\n)\n\
+        (1,8:100p,150p:200p,10p,2p\nx1,6:120p,150p\nx1,7:140p,150p\n)\n]\n}1\n";
+
+    #[test]
+    fn a_word_that_tex_read_again_does_not_count() {
+        let gz = pack(PARAGRAPH);
+        let top = |line| area_of(&gz, "C:/p", "C:/p/a.tex", line).unwrap().unwrap().y;
+        assert!((top(6) - 140.0).abs() < 0.1, "{}", top(6));
+        assert!((top(5) - 102.0).abs() < 0.1);
+        assert_eq!(at(&gz, 1, 118.0, 107.0).unwrap().1, 4, "the first word of the second printed line");
+        assert_eq!(at(&gz, 1, 250.0, 119.0).unwrap().1, 6, "there is nothing else");
+    }
+
+    #[test]
+    fn a_table_does_not_hide_its_caption() {
+        let gz = pack(
+            "{1\n[1,9:0p,700p:600p,700p,0\n(1,8:100p,100p:200p,20p,2p\nk1,8:150p,100p:50p\n\
+             (1,5:150p,100p:50p,20p,2p\nx1,5:160p,100p\n)\ng1,8:200p,100p\n)\n\
+             (1,8:100p,150p:200p,10p,2p\nx1,8:120p,150p\n)\n]\n}1\n",
+        );
+        assert!((area_of(&gz, "C:/p", "C:/p/a.tex", 8).unwrap().unwrap().y - 140.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn kerns_that_luatex_writes_late_do_not_count() {
+        let gz = pack(
+            "{1\n(1,5:100p,100p:200p,10p,2p\nx1,5:140p,100p\nk1,2:120p,100p:0.3p\nx1,9:160p,100p\ng1,5:165p,100p\n)\n}1\n",
+        );
+        assert_eq!(at(&gz, 1, 122.0, 95.0).unwrap().1, 5);
+        assert!((area_of(&gz, "C:/p", "C:/p/a.tex", 5).unwrap().unwrap().x - 140.0).abs() < 0.1);
+    }
+
     #[test]
     fn a_line_gives_its_first_area() {
         let gz = pack(&format!("{LINE}{}", LINE.replace("{1", "{2").replace("}1", "}2")));
-        let area = area_of(&gz, "C:/p/a.tex", 4).unwrap().unwrap();
+        let area = area_of(&gz, "C:/p", "C:/p/a.tex", 4).unwrap().unwrap();
         assert_eq!(area.page, 1);
         for (found, wanted) in [(area.x, 220.0), (area.y, 90.0), (area.width, 80.0), (area.height, 12.0)] {
             assert!((found - wanted).abs() < 0.01, "{area:?}");
@@ -383,9 +537,9 @@ pub(crate) mod tests {
     #[test]
     fn a_silent_line_moves_on_to_the_next() {
         let gz = pack("{1\n(1,9:100p,100p:200p,10p,2p\nx1,8:150p,100p\nx1,6:120p,100p\n)\n}1\n");
-        assert!((area_of(&gz, "C:/p/a.tex", 5).unwrap().unwrap().x - 120.0).abs() < 0.01);
-        assert_eq!(area_of(&gz, "C:/p/a.tex", 9).unwrap(), None);
-        assert_eq!(area_of(&gz, "C:/p/ch/one.tex", 1).unwrap(), None);
+        assert!((area_of(&gz, "C:/p", "C:/p/a.tex", 5).unwrap().unwrap().x - 120.0).abs() < 0.01);
+        assert_eq!(area_of(&gz, "C:/p", "C:/p/a.tex", 9).unwrap(), None);
+        assert_eq!(area_of(&gz, "C:/p", "C:/p/ch/one.tex", 1).unwrap(), None);
     }
 
     #[test]
@@ -396,8 +550,8 @@ pub(crate) mod tests {
              (1,7:100p,690p:200p,10p,0\nx1,7:200p,690p\n)\n]\n}1\n\
              {2\n[1,9:0p,700p:600p,700p,0\n(1,8:100p,100p:200p,10p,2p\nx1,8:120p,100p\n)\n]\n}2\n",
         );
-        assert_eq!(area_of(&gz, "C:/p/a.tex", 5).unwrap().unwrap().page, 2);
-        assert_eq!(area_of(&gz, "C:/p/a.tex", 9).unwrap(), None);
+        assert_eq!(area_of(&gz, "C:/p", "C:/p/a.tex", 5).unwrap().unwrap().page, 2);
+        assert_eq!(area_of(&gz, "C:/p", "C:/p/a.tex", 9).unwrap(), None);
     }
 
     #[test]
@@ -406,7 +560,7 @@ pub(crate) mod tests {
             "{1\n(1,5:100p,100p:200p,10p,2p\nx1,3:120p,100p\nk1,4:300p,100p:90p\ng1,4:300p,100p\n)\n\
              (1,6:100p,120p:200p,10p,2p\nx1,6:110p,120p\n)\n}1\n",
         );
-        let area = area_of(&gz, "C:/p/a.tex", 4).unwrap().unwrap();
+        let area = area_of(&gz, "C:/p", "C:/p/a.tex", 4).unwrap().unwrap();
         assert!((area.x - 100.0).abs() < 0.01 && (area.y - 90.0).abs() < 0.01 && area.width > 199.0, "{area:?}");
     }
 
@@ -415,7 +569,7 @@ pub(crate) mod tests {
         // XeLaTeX's data describes the .xdv file, which starts an inch further in.
         let text = "Input:1:C:/p/a.tex\nMagnification:1000\nUnit:1\nX Offset:4736287\nY Offset:4736287\nContent:\n{1\n\
                     (1,4:0,1000000:9000000,500000,0\nx1,3:0,1000000\n)\n}1\nPostamble:\n";
-        let area = area_of(&gzip(text.as_bytes()), "C:/p/a.tex", 3).unwrap().unwrap();
+        let area = area_of(&gzip(text.as_bytes()), "C:/p", "C:/p/a.tex", 3).unwrap().unwrap();
         assert!((area.x - 72.0).abs() < 0.01 && (area.y - 79.6).abs() < 0.01, "{area:?}");
     }
 
@@ -424,15 +578,15 @@ pub(crate) mod tests {
         let gz = pack(
             "{1\n(1,9:100p,100p:200p,10p,2p\ng1,6:110p,100p\nx1,6:120p,100p\ng1,7:130p,100p\nx1,8:140p,100p\n)\n}1\n",
         );
-        assert!((area_of(&gz, "C:/p/a.tex", 6).unwrap().unwrap().x - 120.0).abs() < 0.01);
-        assert!((area_of(&gz, "C:/p/a.tex", 7).unwrap().unwrap().x - 130.0).abs() < 0.01);
+        assert!((area_of(&gz, "C:/p", "C:/p/a.tex", 6).unwrap().unwrap().x - 120.0).abs() < 0.01);
+        assert!((area_of(&gz, "C:/p", "C:/p/a.tex", 7).unwrap().unwrap().x - 130.0).abs() < 0.01);
     }
 
     #[test]
     fn inputs_after_the_content_starts_count() {
         let gz = pack("Input:3:C:/p/./late.tex\n{1\n(3,2:100p,100p:200p,10p,2p\nx3,2:120p,100p\n)\n}1\n");
         assert_eq!(at(&gz, 1, 130.0, 95.0), Some(("C:/p/late.tex".into(), 2)));
-        assert!(area_of(&gz, "C:/p/late.tex", 1).unwrap().is_some());
+        assert!(area_of(&gz, "C:/p", "C:/p/late.tex", 1).unwrap().is_some());
     }
 
     #[test]
@@ -476,7 +630,7 @@ pub(crate) mod tests {
         let endless = gzip(&[&b"SyncTeX Version:1\n"[..], &vec![b'x'; 1 << 20], b"\nPostamble:\n"].concat());
         for bytes in [&whole[..whole.len() / 2], &no_end, &endless, b"hello", b""] {
             assert_eq!(source_at(bytes, 1, 130.0, 95.0), Err(Fault::Damaged));
-            assert_eq!(area_of(bytes, "C:/p/a.tex", 3), Err(Fault::Damaged));
+            assert_eq!(area_of(bytes, "C:/p", "C:/p/a.tex", 3), Err(Fault::Damaged));
         }
     }
 
@@ -484,7 +638,7 @@ pub(crate) mod tests {
     fn nonsense_records_do_no_harm() {
         let gz = pack("x1,1:1,1\n)\n]\n}\n{\n{x\n(\n(1:2\n(1,2:3\n[1,2:3,4:5\nx,:,\n(9,9:1,1:-5p,9p,\n)\n");
         assert_eq!(source_at(&gz, 1, 1.0, 1.0), Ok(None));
-        assert_eq!(area_of(&gz, "C:/p/a.tex", 1), Ok(None));
+        assert_eq!(area_of(&gz, "C:/p", "C:/p/a.tex", 1), Ok(None));
     }
 
     #[test]
@@ -495,6 +649,6 @@ pub(crate) mod tests {
             gz.write_all(&line).unwrap();
         }
         let gz = gz.finish().unwrap();
-        assert_eq!(area_of(&gz, "C:/p/a.tex", 1), Err(Fault::TooLarge));
+        assert_eq!(area_of(&gz, "C:/p", "C:/p/a.tex", 1), Err(Fault::TooLarge));
     }
 }

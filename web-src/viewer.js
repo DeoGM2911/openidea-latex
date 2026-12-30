@@ -10,6 +10,8 @@ pdfjs.GlobalWorkerOptions.workerSrc = asset("pdf.worker.mjs");
 const LONGEST_WAIT = 4000;
 /** How long the place of a jump stays marked; the animation in page.css is as long. */
 const MARK_MS = 1500;
+/** A refreshed search goes back to its match one step at a time, and each step draws every match again. */
+const MOST_STEPS = 20;
 
 /** Shows PDFs inside `host`. A new document replaces the old one only once it is drawn. */
 export function createViewer(host) {
@@ -79,7 +81,8 @@ export function createViewer(host) {
       const { pageIdx, matchIdx } = findController.selected;
       const { length = 0 } = findController.pageMatches[pageIdx] ?? [];
       const { resume } = slot;
-      const more = pageIdx === resume.pageIdx && matchIdx < Math.min(resume.matchIdx, length - 1);
+      const wanted = Math.min(resume.matchIdx, length - 1);
+      const more = pageIdx === resume.pageIdx && matchIdx < wanted && wanted < MOST_STEPS;
       // Out of view, PDF.js would start over from the page on screen each time, for ever.
       if (more && matchIdx > resume.reached && findController.onIsPageVisible(pageIdx + 1)) {
         resume.reached = matchIdx;

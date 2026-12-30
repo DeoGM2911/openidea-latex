@@ -17,6 +17,10 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
+# The real tests read large sync files many times.
+[profile.test]
+opt-level = 2
+
 [profile.release]
 opt-level = "s"
 lto = true
