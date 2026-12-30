@@ -152,8 +152,12 @@ impl<F: Files> Reader<'_, F> {
         let mut arguments = Arguments { text, pos: at + command.len() };
         match command {
             "\\input" | "\\include" | "\\subfile" => {
-                let name = arguments.file()?;
-                self.file(with_tex(&join(self.dir, name)));
+                let path = join(self.dir, arguments.file()?);
+                if path.ends_with(".sty") {
+                    self.file(path);
+                } else {
+                    self.file(with_tex(&path));
+                }
             }
             "\\usepackage" | "\\RequirePackage" | "\\documentclass" | "\\LoadClass" => {
                 arguments.optional();
@@ -429,15 +433,19 @@ mod tests {
         let commands = project(&[
             (
                 "main.tex",
-                "\\documentclass[a4paper]{own}\n\\usepackage{amsmath, mine}\\usepackage[x]{sub/deep}\\input ch\n",
+                "\\documentclass[a4paper]{own}\n\\usepackage{amsmath, mine}\\usepackage[x]{sub/deep}\\input ch\n\\input{more.sty}",
             ),
+            ("more.sty", r"\newcommand{\f}{more}"),
             ("own.cls", "\\RequirePackage{base}\\newcommand{\\a}{cls}"),
             ("base.sty", r"\newcommand{\b}{sty}"),
             ("mine.sty", r"\newcommand{\c}{mine}"),
             ("sub/deep.sty", r"\newcommand{\d}{deep}"),
             ("ch.tex", r"\newcommand{\e}{ch}"),
         ]);
-        assert_eq!(commands.needed(r"\a\b\c\d\e"), r"\def\b{sty}\def\a{cls}\def\c{mine}\def\d{deep}\def\e{ch}");
+        assert_eq!(
+            commands.needed(r"\a\b\c\d\e\f"),
+            r"\def\b{sty}\def\a{cls}\def\c{mine}\def\d{deep}\def\e{ch}\def\f{more}"
+        );
     }
 
     #[test]

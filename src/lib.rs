@@ -50,6 +50,8 @@ const ANSWER_MS: u32 = 1000;
 const REVEAL: &str = "reveal-";
 /// Packed sync files above this size are read in a task, which OpenIDEA gives more time.
 const LARGE_SYNC: usize = 1 << 20;
+/// The same while following the cursor. OpenIDEA shows a task to the user, and one of 1 MB takes about 0.1 s.
+const LARGE_FOLLOWED_SYNC: usize = 3 << 20;
 /// Starts the key of a document's [`Places`].
 const PLACES: &str = "out:";
 const CARET_KEY: &str = "caret";
@@ -423,7 +425,7 @@ impl Main {
         if project.stat(&pdf).is_ok_and(|stat| stat.size > MOST_PDF_BYTES) {
             return Ok(Some("This PDF is too large for the side preview, so the place can't be shown.".into()));
         }
-        let area = match place(&project, &target, &open, caret.line) {
+        let area = match place(&project, &target, &open, caret.line, LARGE_SYNC) {
             Ok(Some(area)) => area,
             Ok(None) => return Ok(Some("Nothing from this line is in the PDF.".into())),
             Err(message) => return Ok(Some(message.into())),
@@ -453,7 +455,7 @@ impl Main {
         if project.stat(&pdf_path(&target)).is_ok_and(|stat| stat.size > MOST_PDF_BYTES) {
             return;
         }
-        if let Ok(Some(area)) = place(&project, &target, &open, line) {
+        if let Ok(Some(area)) = place(&project, &target, &open, line, LARGE_FOLLOWED_SYNC) {
             let mut message = reveal(&target, &area);
             message["follow"] = true.into();
             post(&message);
@@ -698,10 +700,17 @@ impl Main {
     }
 }
 
-/// Where a line, counted from 0, is in the PDF of `target`, or why that can't be found.
-fn place(project: &Project, target: &str, open: &str, line: u32) -> Result<Option<synctex::Area>, &'static str> {
+/// Where a line, counted from 0, is in the PDF of `target`, or why that can't be found. A sync file above `large` is
+/// read in a task.
+fn place(
+    project: &Project,
+    target: &str,
+    open: &str,
+    line: u32,
+    large: usize,
+) -> Result<Option<synctex::Area>, &'static str> {
     let sync = read_sync(project, &pdf_path(target))?;
-    let _task = allow_time(&sync);
+    let _task = allow_time(&sync, large);
     synctex::area_of(&sync, folder(target), open, line + 1).map_err(sync_fault)
 }
 
@@ -738,7 +747,7 @@ fn open_source(
     let place = |key: &str| click[key].as_f64().ok_or_else(|| format!("the page sent no {key}"));
     let (page, x, y) = (place("page")? as u32, place("x")?, place("y")?);
     let spot = read_sync(&project, pdf).and_then(|sync| {
-        let _task = allow_time(&sync);
+        let _task = allow_time(&sync, LARGE_SYNC);
         synctex::source_at(&sync, page, x, y).map_err(sync_fault)
     });
     let spot = match spot {
@@ -790,9 +799,9 @@ fn document_folder(pdf: &str) -> String {
     folder(target.unwrap_or(pdf)).to_owned()
 }
 
-/// Lets a call that reads `sync` go on for as long as it needs. Hold on to what it returns.
-fn allow_time(sync: &[u8]) -> Option<Task> {
-    (sync.len() > LARGE_SYNC).then(|| host::begin_task("Finding the place in the PDF", false))
+/// Lets a call that reads `sync` go on for as long as it needs when that is `large`. Hold on to what it returns.
+fn allow_time(sync: &[u8], large: usize) -> Option<Task> {
+    (sync.len() > large).then(|| host::begin_task("Finding the place in the PDF", false))
 }
 
 /// The sync file that LaTeX wrote beside `pdf`, or the kept one of the PDF that is shown, or why there is none to use.
@@ -2301,6 +2310,10 @@ mod tests {
         assert_eq!(mock.tasks().len(), 2);
         assert!(mock.tasks().iter().all(|task| task.ended));
         assert_eq!(mock.opened_locations().len(), 2);
+        // Following would show one each time the cursor rests.
+        follow(&mut main, &mock, true);
+        point_at(&mut main, &mock, "/project/a.tex", 4);
+        assert_eq!((mock.tasks().len(), reveals(&mock).last().unwrap()["page"].as_u64()), (2, Some(2)));
     }
 
     #[test]
