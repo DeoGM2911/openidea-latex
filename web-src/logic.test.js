@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { isUnsaved, keyCommand, Parts, restore, statusText } from "./logic.js";
+import { isUnsaved, isWhole, keyCommand, Parts, restore, statusText } from "./logic.js";
 
 const part = (index, count, text, pdf = "a.pdf") => ({ pdf, index, count, data: btoa(text) });
 const text = (bytes) => new TextDecoder().decode(bytes);
@@ -95,4 +95,18 @@ test("the plugin's shortcuts work in the page, on any keyboard layout", () => {
   for (const other of [key("KeyX", "c"), key("KeyX"), key("KeyX", "cam"), key("KeyC", "ca")]) {
     assert.equal(keyCommand(other), null);
   }
+});
+
+test("warnings are counted, so that a wrong PDF does not look finished", () => {
+  assert.equal(statusText("done", false, 1), "1 warning");
+  assert.equal(statusText("done", false, 3), "3 warnings");
+  assert.equal(statusText("done", true, 3), "Out of date");
+  assert.equal(statusText("failed", false, 3), "Compile failed");
+});
+
+test("a PDF that is still being written is not whole", () => {
+  const file = (content) => new TextEncoder().encode(content);
+  assert.equal(isWhole(file("%PDF-1.5 ... startxref\n9\n%%EOF\n")), true);
+  assert.equal(isWhole(file("%PDF-1.5 ...")), false);
+  assert.equal(isWhole(file("")), false);
 });

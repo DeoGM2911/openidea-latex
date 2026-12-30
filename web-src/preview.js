@@ -54,12 +54,13 @@ function notice(text, tooLarge = false) {
 }
 
 function draw() {
+  const warnings = state.problems.filter((problem) => problem.warning).length;
   find("name").textContent = fileName(state.pdf);
   find("name").title = state.pdf;
-  find("status").textContent = statusText(state.status, unsaved);
+  find("status").textContent = statusText(state.status, unsaved, warnings);
   find("status").dataset.status = state.status;
   find("compile").textContent = running() ? "Stop" : "Compile";
-  find("empty").hidden = state.hasPdf || running() || state.status === "failed";
+  find("empty").hidden = state.hasPdf || running() || state.status === "failed" || !!state.message;
   find("empty-text").textContent = `No ${fileName(state.pdf)} yet.`;
 
   find("errors").hidden = !state.problems.length && !state.message;
@@ -68,6 +69,7 @@ function draw() {
   find("problems").replaceChildren(
     ...state.problems.map((problem) => {
       const item = document.createElement("li");
+      if (problem.warning) item.className = "warning";
       const place = problem.file && problem.line ? `${fileName(problem.file)}:${problem.line}` : null;
       const row = document.createElement(place ? "button" : "div");
       if (place) {

@@ -44,11 +44,6 @@ pub fn resolve(open: &str, chosen: Option<&str>, project_root: &str, files: &imp
     }
 }
 
-/// `abc.tex` gives `abc.pdf`, in the same folder.
-pub fn pdf_path(tex: &str) -> String {
-    with_extension(tex, "pdf")
-}
-
 /// `tex` with its extension replaced.
 pub fn with_extension(tex: &str, extension: &str) -> String {
     let stem = tex.rfind('.').filter(|dot| !tex[*dot..].contains('/')).map_or(tex, |dot| &tex[..dot]);
@@ -128,7 +123,7 @@ fn is_document(text: &str) -> bool {
 }
 
 /// `line` up to its comment; `\%` is a percent sign, not a comment.
-fn code(line: &str) -> &str {
+pub fn code(line: &str) -> &str {
     let mut escaped = false;
     for (i, c) in line.char_indices() {
         if c == '%' && !escaped {
@@ -354,7 +349,7 @@ mod tests {
 
     #[test]
     fn pdf_has_the_same_name() {
-        assert_eq!(pdf_path("C:/p/my abc.v2.tex"), "C:/p/my abc.v2.pdf");
-        assert_eq!(pdf_path("C:/p/ABC.TEX"), "C:/p/ABC.pdf");
+        assert_eq!(with_extension("C:/p/my abc.v2.tex", "pdf"), "C:/p/my abc.v2.pdf");
+        assert_eq!(with_extension("C:/p/ABC.TEX", "pdf"), "C:/p/ABC.pdf");
     }
 }

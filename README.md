@@ -6,7 +6,9 @@ An [OpenIDEA](https://github.com/l0ng-ai/openidea) plugin that compiles LaTeX an
 - **Live preview:** the PDF is compiled again and refreshed on every save, keeping your page and zoom.
 - **Errors** are listed under the preview and marked in the editor. Click one to go to its line. If an error keeps
   LaTeX from writing a PDF, the preview keeps showing the last good one.
-- **PDF files** open in a tab.
+- **Warnings** that mean the PDF is wrong are listed there too: undefined citations and references, and labels defined
+  more than once. Mistakes in a `.bib` file that stop BibTeX or Biber are shown at their line.
+- **PDF files** open in a tab, which refreshes when the file is compiled again.
 
 Completion and navigation come from TexLab, which OpenIDEA already supports.
 
@@ -65,7 +67,8 @@ The plugin uses no network. It never turns on TeX's shell escape. A `.latexmkrc`
 - The side preview shows PDFs up to 16 MB; larger ones open in a tab (up to 64 MB).
 - Helper files (`.aux`, `.log`, …) stay beside the source. **LaTeX: Clean Helper Files** removes them.
 - After an update replaces `latexmk`, OpenIDEA asks you to approve it again.
-- A `.latexmkrc` that moves the output to another folder is not supported yet.
+- A `.latexmkrc` can move the output to another folder of the project (`$out_dir`, `$aux_dir`); the plugin learns the
+  place from the first compile. A PDF outside the project can't be shown, and `$jobname` is not supported.
 - On Windows, `latexmk` itself can't work in folders or on files whose names have letters outside the system's code
   page, such as "ậ" or "ế". Use plain names, or turn on Windows' "Use Unicode UTF-8 for worldwide language support".
 - Remote projects are not supported.

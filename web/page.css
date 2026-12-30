@@ -28,3 +28,4 @@ header button:hover:enabled { background: var(--openidea-bg-toolbar-hover, var(-
 #problems button, #problems div { display: block; box-sizing: border-box; width: 100%; padding: 4px 12px; text-align: left; background: transparent; overflow-wrap: anywhere; }
 #problems button:hover { background: var(--openidea-bg-hover); }
 #problems .place { color: var(--openidea-danger); font-family: var(--openidea-font-mono, monospace); }
+#problems .warning .place { color: var(--openidea-warning, var(--openidea-fg-muted)); }

@@ -1,3 +1,14 @@
+# Verification of 0.1.1
+
+2026-12-29, Windows 11, TeX Live 2024. Not tried in OpenIDEA yet.
+
+- **Automated:** 106 Rust tests, 8 runs with real `latexmk` (undefined names in an included file with natbib, a missing
+  package, broken entries with BibTeX and Biber, configured output folders), and 16 page tests.
+- **Pages in Edge**, with a stand-in for OpenIDEA's page API and without its content security policy: 15 checks of the
+  PDF tab's refresh and of the list of warnings.
+- **Not checked:** the PDF tab inside OpenIDEA. 0.1.63 does not tell it about file changes, so there it refreshes only
+  after the plugin's own compiles; 0.1.64 tells it about every change.
+
 # Verification of 0.1.0
 
 2026-12-28, Windows 11, OpenIDEA 0.1.63, TeX Live 2024.

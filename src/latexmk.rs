@@ -16,6 +16,9 @@ pub struct Problem {
     pub file: Option<String>,
     pub line: Option<u32>,
     pub message: String,
+    /// LaTeX still wrote the PDF, but something in it is missing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub warning: bool,
 }
 
 /// Keeps TeX from wrapping log lines at 79 characters, which breaks long paths.
@@ -37,8 +40,10 @@ pub fn compile_args(engine: Engine, tex: &str, rc: Option<&str>) -> Vec<String> 
     args.into_iter().map(str::to_owned).collect()
 }
 
-pub fn clean_args(tex: &str) -> Vec<String> {
-    ["-cd", "-c", tex].map(str::to_owned).to_vec()
+/// `rc` as for [`compile_args`]: it can name the folder the helper files are in.
+pub fn clean_args(tex: &str, rc: Option<&str>) -> Vec<String> {
+    let rc = rc.map(|rc| ["-r", rc]);
+    rc.iter().flatten().copied().chain(["-cd", "-c", tex]).map(str::to_owned).collect()
 }
 
 /// The errors in a `.log`; relative paths are relative to `dir`, the document's folder.
@@ -47,16 +52,29 @@ pub fn parse_log(log: &[u8], dir: &str) -> Vec<Problem> {
     let mut found: Vec<Problem> = Vec::new();
     for line in String::from_utf8_lossy(log).lines() {
         let problem = if let Some(message) = line.strip_prefix("! ") {
-            Problem { file: None, line: None, message: message.trim().to_owned() }
+            Problem { file: None, line: None, message: message.trim().to_owned(), warning: false }
         } else if let Some((file, number, message)) = place(line) {
-            Problem { file: Some(join(dir, file)), line: Some(number), message: message.trim().to_owned() }
+            Problem {
+                file: Some(join(dir, file)),
+                line: Some(number),
+                message: message.trim().to_owned(),
+                warning: false,
+            }
         } else {
             continue;
         };
-        // These only repeat that the errors above ended the run. A stop with a place can be the only one to have it.
-        let repeats =
-            problem.message.starts_with("==>") || (problem.line.is_none() && problem.message == "Emergency stop.");
-        if !found.contains(&problem) && (found.is_empty() || !repeats) {
+        // These only repeat that the errors above ended the run.
+        let stop = problem.message == "Emergency stop.";
+        if let Some(last) = found.last_mut()
+            && (stop || problem.message.starts_with("==>"))
+        {
+            // LaTeX gives a missing file no place, but the stop it leads to has one.
+            if stop && last.file.is_none() {
+                (last.file, last.line) = (problem.file, problem.line);
+            }
+            continue;
+        }
+        if !found.contains(&problem) {
             found.push(problem);
         }
         if found.len() == MOST {
@@ -96,7 +114,7 @@ mod tests {
     use super::*;
 
     fn problem(file: &str, line: u32, message: &str) -> Problem {
-        Problem { file: Some(file.into()), line: Some(line), message: message.into() }
+        Problem { file: Some(file.into()), line: Some(line), message: message.into(), warning: false }
     }
 
     #[test]
@@ -129,7 +147,8 @@ mod tests {
 
     #[test]
     fn cleans_helper_files() {
-        assert_eq!(clean_args("C:/p/abc.tex"), ["-cd", "-c", "C:/p/abc.tex"]);
+        assert_eq!(clean_args("C:/p/abc.tex", None), ["-cd", "-c", "C:/p/abc.tex"]);
+        assert_eq!(clean_args("ch/a.tex", Some("ch/.latexmkrc")), ["-r", "ch/.latexmkrc", "-cd", "-c", "ch/a.tex"]);
     }
 
     #[test]
@@ -155,7 +174,7 @@ mod tests {
 
     #[test]
     fn errors_without_a_place() {
-        let expected = Problem { file: None, line: None, message: "Emergency stop.".into() };
+        let expected = Problem { file: None, line: None, message: "Emergency stop.".into(), warning: false };
         assert_eq!(parse_log(b"! Emergency stop.\n", "C:/p"), [expected]);
     }
 
@@ -169,8 +188,7 @@ mod tests {
     fn a_stop_adds_nothing_to_the_error_that_caused_it() {
         // The last lines of real logs: a missing file, and a brace left open.
         let log = b"! LaTeX Error: File `x.tex' not found.\n./a.tex:3: Emergency stop.\n./a.tex:3:  ==> Fatal error occurred, no output PDF file produced!\n";
-        let messages: Vec<String> = parse_log(log, "C:/p").into_iter().map(|p| p.message).collect();
-        assert_eq!(messages, ["LaTeX Error: File `x.tex' not found.", "Emergency stop."], "the second has the line");
+        assert_eq!(parse_log(log, "C:/p"), [problem("C:/p/a.tex", 3, "LaTeX Error: File `x.tex' not found.")]);
         let log = b"! File ended while scanning use of \\textbf .\n! Emergency stop.\n!  ==> Fatal error occurred, no output PDF file produced!\n";
         assert_eq!(parse_log(log, "C:/p").len(), 1);
     }

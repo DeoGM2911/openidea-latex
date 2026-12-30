@@ -28,6 +28,11 @@ export class Parts {
   }
 }
 
+/** Whether LaTeX finished writing this PDF. */
+export function isWhole(bytes) {
+  return new TextDecoder("latin1").decode(bytes.subarray(-1024)).includes("%%EOF");
+}
+
 /** Where to open a document of `pageCount` pages that was last seen at `view`. */
 export function restore(view, pageCount) {
   const first = { page: 1, top: 0, zoom: "page-width" };
@@ -50,8 +55,9 @@ export function isUnsaved(text, bytes) {
 }
 
 /** What the header says about the last compile. */
-export function statusText(status, unsaved = false) {
+export function statusText(status, unsaved = false, warnings = 0) {
   if (unsaved && status === "done") return "Out of date";
+  if (warnings && status === "done") return warnings === 1 ? "1 warning" : `${warnings} warnings`;
   const texts = {
     running: "Compiling…",
     failed: "Compile failed",

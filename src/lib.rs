@@ -4,6 +4,7 @@ pub mod jobs;
 mod kept;
 pub mod latexmk;
 pub mod pdf;
+pub mod report;
 pub mod target;
 
 use jobs::{Ask, Jobs};
@@ -17,13 +18,17 @@ use openidea_plugin::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
-use target::{folder, normalize, pdf_path, relative, same, with_extension};
+use target::{folder, join, normalize, relative, same, with_extension};
 
 const VIEW: &str = "preview";
+/// The editor of `.pdf` files.
+const TAB: &str = "pdf";
 const PROGRAM: &str = "latexmk";
 const POLL_MS: u32 = 250;
 /// How much of latexmk's output is kept, for failures that leave no error in the log.
-const TAIL_BYTES: usize = 4096;
+const TAIL_BYTES: usize = 16 << 10;
+/// How much of that is shown.
+const SHOWN_BYTES: usize = 4096;
 /// The largest file OpenIDEA lets a plugin read.
 const MOST_PDF_BYTES: u64 = 16 << 20;
 
@@ -131,11 +136,10 @@ impl Plugin for Main {
                 }
                 ready(&document.project, true)?;
                 let _task = host::begin_task("Cleaning LaTeX helper files", false);
-                let run = document.project.run_process(
-                    PROGRAM,
-                    &latexmk::clean_args(&relative(&normalize(&document.root), &document.target)),
-                    None,
-                )?;
+                let root = normalize(&document.root);
+                let rc = own_config(&document.project, &root, &document.target);
+                let args = latexmk::clean_args(&relative(&root, &document.target), rc.as_deref());
+                let run = document.project.run_process(PROGRAM, &args, None)?;
                 if run.status != Some(0) {
                     return Err(format!("latexmk could not clean up: {}", run.stderr.trim()).into());
                 }
@@ -269,7 +273,7 @@ impl Main {
     fn ended(&mut self, project: &Project, target: &str, outcome: Outcome) {
         let before = self.outcome(target).unwrap_or_default();
         publish(project, &before.problems, &outcome.problems);
-        let stored = if outcome.end == End::Failed {
+        let stored = if outcome.end == End::Failed || !outcome.problems.is_empty() {
             let text = serde_json::to_string(&outcome).unwrap_or_default();
             host::storage::set(&failed_key(target), &text)
         } else {
@@ -291,12 +295,7 @@ impl Main {
     fn launch(&mut self, project: &Project, target: &str, by_command: bool) -> Result<Run, Error> {
         ready(project, by_command)?;
         let root = normalize(&project.root()?);
-        let dir = folder(target);
-        let rc = [".latexmkrc", "latexmkrc"]
-            .iter()
-            .map(|name| format!("{dir}/{name}"))
-            .find(|rc| !same(dir, &root) && project.exists(rc).unwrap_or(false))
-            .map(|rc| relative(&root, &rc));
+        let rc = own_config(project, &root, target);
         // latexmk starts in the project folder. Leaving that out of the path lets its name have any letters.
         let args = latexmk::compile_args(engine(), &relative(&root, target), rc.as_deref());
         if let Err(error) = kept::keep(project, &pdf_path(target)) {
@@ -338,14 +337,37 @@ impl Main {
     fn finish(&mut self, target: &str, ok: bool, output: &str, by_command: bool) {
         let again = self.jobs.finished(target);
         let Some(project) = host::project_of(target) else { return };
-        let problems = if ok {
-            Vec::new()
+        remember_folders(target, report::output_folders(output));
+        let read = |path: &str| project.read_bytes(path).ok().map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+        let log = project.read_bytes(&log_path(target, "log")).unwrap_or_default();
+        let mut problems = Vec::new();
+        if !ok {
+            problems = latexmk::parse_log(&log, folder(target));
+            report::point_at_missing_files(&mut problems, read);
+            for blg in report::failed_bibliographies(output, folder(target)) {
+                // latexmk may not print every letter of the name; it is nearly always the document's own.
+                let blg = project.read_bytes(&blg).or_else(|_| project.read_bytes(&log_path(target, "blg")));
+                problems.extend(report::parse_blg(&blg.unwrap_or_default(), folder(target)));
+            }
+        }
+        let unexplained = !ok && problems.is_empty();
+        problems.extend(report::parse_warnings(&log, || {
+            let fls = project.read_bytes(&log_path(target, "fls")).unwrap_or_default();
+            report::sources(&fls, target)
+                .into_iter()
+                .filter_map(|path| Some((read(&path)?, path)))
+                .map(|(text, path)| (path, text))
+                .collect()
+        }));
+        let pdf = pdf_path(target);
+        let message = if unexplained {
+            Some(latexmk::explain_output(last_bytes(output, SHOWN_BYTES)))
+        } else if ok && !is_inside(&pdf, &project.root().unwrap_or_default()) {
+            Some(format!("LaTeX wrote {pdf}, which is outside the open project, so it can't be shown here."))
         } else {
-            let log = project.read_bytes(&with_extension(target, "log")).unwrap_or_default();
-            latexmk::parse_log(&log, folder(target))
+            None
         };
-        let message = (!ok && problems.is_empty()).then(|| latexmk::explain_output(output));
-        if let (Some(message), true) = (&message, by_command) {
+        if let (Some(message), true) = (&message, by_command && !ok) {
             // The editor marks errors that have a place; nothing outside the preview shows this one.
             let mut lines = message.lines();
             let first = lines.next().unwrap_or_default();
@@ -357,6 +379,7 @@ impl Main {
         self.ended(&project, target, Outcome { end, problems, message });
         // Said before the next compile starts, so that steady editing still shows each finished PDF.
         post(&self.state(&project, target));
+        post_to(TAB, &json!({"op": "compiled", "name": file_name(&pdf)}));
         if again && self.jobs.request(target) == Ask::Start {
             // The page shows why a compile could not start.
             let _ = self.start(&project, target, false);
@@ -398,6 +421,8 @@ impl Main {
             Some(End::Failed) => "failed",
             Some(End::Stopped) => "stopped",
             Some(End::Done) if self.is_stale(&project.root().unwrap_or_default(), target) => "stale",
+            // Only stored for its warnings; the files may have changed while the plugin was not running.
+            Some(End::Done) if !self.outcomes.contains_key(target) => "idle",
             Some(End::Done) => "done",
             None => "idle",
         };
@@ -445,6 +470,63 @@ fn ready(project: &Project, may_ask: bool) -> Result<(), Error> {
     }
 }
 
+/// The latexmk configuration in the document's own folder: latexmk only looks for one where it is started.
+fn own_config(project: &Project, root: &str, target: &str) -> Option<String> {
+    let dir = folder(target);
+    [".latexmkrc", "latexmkrc"]
+        .iter()
+        .map(|name| format!("{dir}/{name}"))
+        .find(|rc| !same(dir, root) && project.exists(rc).unwrap_or(false))
+        .map(|rc| relative(root, &rc))
+}
+
+/// The folders of a document's PDF and of its log, when a `.latexmkrc` moves them.
+#[derive(Default, PartialEq, Serialize, Deserialize)]
+struct Places {
+    pdf: String,
+    log: String,
+}
+
+fn places(target: &str) -> Places {
+    let text = host::storage::get(&places_key(target)).ok().flatten();
+    text.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+}
+
+/// What latexmk did not say stays as it was: it names only the PDF when there was nothing to do.
+fn remember_folders(target: &str, told: report::Folders) {
+    let before = places(target);
+    let now = Places {
+        pdf: told.pdf.unwrap_or_else(|| before.pdf.clone()),
+        log: told.log.unwrap_or_else(|| before.log.clone()),
+    };
+    if now == before {
+        return;
+    }
+    let key = places_key(target);
+    let stored = if now == Places::default() {
+        host::storage::delete(&key)
+    } else {
+        host::storage::set(&key, &serde_json::to_string(&now).unwrap_or_default())
+    };
+    if let Err(error) = stored {
+        host::log(LogLevel::Warn, &format!("could not remember where the PDF is: {error}"));
+    }
+}
+
+/// `abc.tex` gives `abc.pdf`, in the same folder unless latexmk is configured otherwise.
+fn pdf_path(target: &str) -> String {
+    beside(target, &places(target).pdf, "pdf")
+}
+
+fn log_path(target: &str, extension: &str) -> String {
+    beside(target, &places(target).log, extension)
+}
+
+fn beside(target: &str, dir: &str, extension: &str) -> String {
+    let file = with_extension(file_name(target), extension);
+    format!("{}/{file}", join(folder(target), dir))
+}
+
 fn engine() -> Engine {
     match host::setting_string("engine").as_deref() {
         Some("xelatex") => Engine::XeLatex,
@@ -457,10 +539,12 @@ fn engine() -> Engine {
 fn publish(project: &Project, before: &[Problem], problems: &[Problem]) {
     let mut by_file: BTreeMap<&str, Vec<Diagnostic>> = BTreeMap::new();
     for problem in problems {
-        if let (Some(file), Some(line)) = (&problem.file, problem.line) {
-            let line = line.saturating_sub(1);
+        // TexLab marks what is undefined while you type.
+        if let (Some(file), Some(line), false) = (&problem.file, problem.line, problem.warning) {
             let text = project.read_bytes(file).unwrap_or_default();
             let text = String::from_utf8_lossy(&text);
+            // Biber counts one line more than a file has when an entry never ends.
+            let line = line.min(text.lines().count().max(1) as u32).saturating_sub(1);
             let text = text.lines().nth(line as usize).unwrap_or_default();
             let width = |text: &str| text.encode_utf16().count() as u32;
             let start = width(text) - width(text.trim_start());
@@ -516,7 +600,11 @@ fn too_large(name: &str, size: u64) -> Option<String> {
 }
 
 fn post(message: &Value) {
-    if let Err(error) = host::post_view_message(VIEW, &message.to_string()) {
+    post_to(VIEW, message);
+}
+
+fn post_to(view: &str, message: &Value) {
+    if let Err(error) = host::post_view_message(view, &message.to_string()) {
         host::log(LogLevel::Warn, &format!("could not reach the preview: {error}"));
     }
 }
@@ -527,6 +615,10 @@ fn main_key(root: &str) -> String {
 
 fn failed_key(target: &str) -> String {
     format!("failed:{target}")
+}
+
+fn places_key(target: &str) -> String {
+    format!("out:{target}")
 }
 
 fn view_key(pdf: &str) -> String {
@@ -603,6 +695,7 @@ impl target::Files for ProjectFiles<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use openidea_plugin::ProcessOutput;
     use openidea_plugin::mock::MockHost;
     use openidea_plugin::{Event, ProgramState};
     use serde_json::Value;
@@ -624,7 +717,12 @@ mod tests {
     }
 
     fn messages(mock: &MockHost) -> Vec<Value> {
-        mock.view_messages().iter().map(|(_, text)| serde_json::from_str(text).unwrap()).collect()
+        messages_to(mock, VIEW)
+    }
+
+    fn messages_to(mock: &MockHost, wanted: &str) -> Vec<Value> {
+        let sent = mock.view_messages();
+        sent.iter().filter(|(view, _)| view == wanted).map(|(_, text)| serde_json::from_str(text).unwrap()).collect()
     }
 
     fn last_state(mock: &MockHost) -> Value {
@@ -652,6 +750,13 @@ mod tests {
         }
         for id in mock.timers().keys() {
             fire(main, mock, id);
+        }
+    }
+
+    /// Adds to what the running compiles printed.
+    fn say(main: &mut Main, text: &str) {
+        for (_, run) in main.jobs.running() {
+            run.tail.push_str(text);
         }
     }
 
@@ -743,6 +848,140 @@ mod tests {
         send(&mut main, &mock, json!({"op": "compile", "from": "p"}));
         end(&mut main, &mock, 1);
         assert!(last_state(&mock)["message"].as_str().unwrap().contains("started: latexmk"));
+    }
+
+    #[test]
+    fn warnings_are_listed_after_a_good_compile_and_outlive_the_plugin() {
+        let (mock, mut main) = (ide(), Main::default());
+        send(&mut main, &mock, json!({"op": "compile", "from": "p"}));
+        let log = b"LaTeX Warning: Citation `foo' on page 1 undefined on input line 3.\n";
+        mock.add_file_bytes("/project/abc.log", log);
+        mock.add_file_bytes("/project/abc.tex", b"\n\n\\cite{foo}\n");
+        end(&mut main, &mock, 0);
+        let warning =
+            json!([{"file": "/project/abc.tex", "line": 3, "message": "Undefined citation: foo", "warning": true}]);
+        assert_eq!((&last_state(&mock)["status"], &last_state(&mock)["problems"]), (&json!("done"), &warning));
+        // TexLab marks these in the editor already.
+        assert!(mock.diagnostics().get("/project/abc.tex").is_none_or(Vec::is_empty));
+
+        let mut main = Main::default();
+        send(&mut main, &mock, json!({"op": "open", "from": "p"}));
+        let state = last_state(&mock);
+        assert_eq!((&state["status"], &state["problems"]), (&json!("idle"), &warning), "it may have changed since");
+    }
+
+    #[test]
+    fn a_warning_in_an_included_file_opens_that_file() {
+        let (mock, mut main) = (ide(), Main::default());
+        send(&mut main, &mock, json!({"op": "compile", "from": "p"}));
+        mock.add_file_bytes("/project/abc.log", b"LaTeX Warning: Reference `x' on page 1 undefined on input line 1.\n");
+        mock.add_file_bytes("/project/abc.fls", b"INPUT abc.tex\nINPUT ./ch/one.tex\n");
+        mock.add_file_bytes("/project/ch/one.tex", b"\\ref{x}");
+        end(&mut main, &mock, 0);
+        assert_eq!(last_state(&mock)["problems"][0]["file"], "/project/ch/one.tex");
+    }
+
+    #[test]
+    fn a_broken_bib_entry_is_shown_and_marked_in_the_bib_file() {
+        let (mock, mut main) = (ide(), Main::default());
+        send(&mut main, &mock, json!({"op": "compile", "from": "p"}));
+        mock.add_file_bytes("/project/abc.blg", b"I was expecting a `,' or a `}'---line 2 of file r.bib\n");
+        mock.add_file_bytes("/project/r.bib", b"@book{k,\n  year=1 title=2}\n");
+        say(&mut main, "  bibtex abc: Bibtex errors: See file 'abc.blg'\n");
+        end(&mut main, &mock, 1);
+        let state = last_state(&mock);
+        assert_eq!((&state["status"], &state["message"]), (&json!("failed"), &Value::Null));
+        assert_eq!(
+            (&state["problems"][0]["file"], &state["problems"][0]["line"]),
+            (&json!("/project/r.bib"), &json!(2))
+        );
+        assert_eq!(mock.diagnostics()["/project/r.bib"].len(), 1);
+    }
+
+    #[test]
+    fn a_failure_with_only_warnings_still_shows_what_latexmk_said() {
+        let (mock, mut main) = (ide(), Main::default());
+        send(&mut main, &mock, json!({"op": "compile", "from": "p"}));
+        mock.add_file_bytes("/project/abc.log", b"LaTeX Warning: Reference `x' on page 1 undefined on input line 1.\n");
+        end(&mut main, &mock, 1);
+        let state = last_state(&mock);
+        assert!(state["message"].is_string() && state["problems"][0]["warning"] == true);
+    }
+
+    #[test]
+    fn a_missing_package_is_marked_where_it_is_loaded() {
+        let (mock, mut main) = (ide(), Main::default());
+        send(&mut main, &mock, json!({"op": "compile", "from": "p"}));
+        mock.add_file_bytes("/project/abc.tex", b"\\documentclass{article}\n\\usepackage{nopkg}\n\\begin{document}\n");
+        let log = b"! LaTeX Error: File `nopkg.sty' not found.\n\n./abc.tex:3: Emergency stop.\n";
+        mock.add_file_bytes("/project/abc.log", log);
+        end(&mut main, &mock, 1);
+        assert_eq!(last_state(&mock)["problems"].as_array().unwrap().len(), 1);
+        assert_eq!(mock.diagnostics()["/project/abc.tex"][0].range.start.line, 1);
+    }
+
+    #[test]
+    fn an_error_after_the_last_line_is_marked_on_it() {
+        let (mock, mut main) = (ide(), Main::default());
+        send(&mut main, &mock, json!({"op": "compile", "from": "p"}));
+        mock.add_file_bytes("/project/abc.log", b"./abc.tex:9: Oops.\n");
+        end(&mut main, &mock, 1);
+        assert_eq!(mock.diagnostics()["/project/abc.tex"][0].range.start.line, 3);
+    }
+
+    #[test]
+    fn a_configured_output_folder_is_learned_and_remembered() {
+        let (mock, mut main) = (ide(), Main::default());
+        send(&mut main, &mock, json!({"op": "compile", "from": "p"}));
+        mock.add_file("/project/build/pdf/abc.pdf", "");
+        mock.add_file_bytes("/project/build/aux/abc.log", b"./abc.tex:3: Oops.\n");
+        let told =
+            "Latexmk: Getting log file 'build/aux/abc.log'\nLatexmk: All targets (build/pdf/abc.pdf) are up-to-date\n";
+        say(&mut main, told);
+        end(&mut main, &mock, 1);
+        let state = last_state(&mock);
+        assert_eq!((&state["pdf"], &state["hasPdf"]), (&json!("/project/build/pdf/abc.pdf"), &json!(true)));
+        assert_eq!(state["problems"][0]["message"], "Oops.");
+
+        let mut main = Main::default();
+        send(&mut main, &mock, json!({"op": "open", "from": "p"}));
+        assert_eq!(last_state(&mock)["pdf"], "/project/build/pdf/abc.pdf");
+        // The configuration was removed again.
+        send(&mut main, &mock, json!({"op": "compile", "from": "p"}));
+        say(&mut main, "Latexmk: Getting log file 'abc.log'\nLatexmk: All targets (abc.pdf) are up-to-date\n");
+        end(&mut main, &mock, 0);
+        assert_eq!(last_state(&mock)["pdf"], "/project/abc.pdf");
+        assert!(!mock.storage().keys().any(|key| key.starts_with("out:")));
+    }
+
+    #[test]
+    fn cleaning_follows_the_document_folders_configuration() {
+        let (mock, mut main) = (ide(), Main::default());
+        open_document(&mock, "/project/ch/a.tex");
+        mock.add_file("/project/ch/.latexmkrc", "$out_dir = 'build';");
+        mock.on_process(PROGRAM, |_, _| Ok(ProcessOutput { status: Some(0), ..Default::default() }));
+        main.run_command("clean", &mock.invocation(), None).unwrap();
+        assert_eq!(mock.process_runs()[0].args, ["-r", "ch/.latexmkrc", "-cd", "-c", "ch/a.tex"]);
+    }
+
+    #[test]
+    fn open_pdf_tabs_hear_of_each_finished_compile() {
+        let (mock, mut main) = (ide(), Main::default());
+        send(&mut main, &mock, json!({"op": "compile", "from": "p"}));
+        assert!(messages_to(&mock, TAB).is_empty());
+        end(&mut main, &mock, 0);
+        assert_eq!(messages_to(&mock, TAB), [json!({"op": "compiled", "name": "abc.pdf"})]);
+    }
+
+    #[test]
+    fn a_pdf_written_outside_the_project_is_explained() {
+        let (mock, mut main) = (ide(), Main::default());
+        send(&mut main, &mock, json!({"op": "compile", "from": "p"}));
+        say(&mut main, "Latexmk: All targets (/tmp/out/abc.pdf) are up-to-date\n");
+        end(&mut main, &mock, 0);
+        let state = last_state(&mock);
+        assert_eq!((&state["status"], &state["hasPdf"]), (&json!("done"), &json!(false)));
+        assert!(state["message"].as_str().unwrap().contains("/tmp/out/abc.pdf"));
     }
 
     #[test]
