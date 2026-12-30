@@ -77,6 +77,7 @@ The plugin uses no network. It never turns on TeX's shell escape. A `.latexmkrc`
 
 ```sh
 (cd web-src && npm ci && npm run build && npm test)
+(cd web-src && npm run check)                   # both pages in headless Edge or Chrome; needs pdflatex
 cargo test                                      # add `--test real_latexmk -- --ignored` to run your own latexmk
 openidea-plugin build                           # dist/plugin.wasm, checked like an install
 openidea-plugin link                            # load this folder in OpenIDEA, then Settings › Plugins › Reload
